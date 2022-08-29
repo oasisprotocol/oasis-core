@@ -96,6 +96,12 @@ set up environment variables to simplify instructions.
   test identifier that will not work outside local tests.
 - `RUNTIME_GENESIS_JSON` - Path to the runtime genesis state file. The runtime
   used in this example does not use a genesis file.
+- `VALID_FROM` - Epoch when the deployment becomes eligible to run. Query
+  `oasis-node control status --address "$ADDR"` and set `VALID_FROM` to
+  `consensus.latest_epoch` plus `10`. Submit the registration before
+  the chosen epoch. If the epoch arrives, then choose a new epoch, check
+  the account's nonce, regenerate the descriptor, then sign and submit the
+  new transaction.
 - `NONCE` - Entity account nonce. If you followed the guide, nonce `0` would be
   the initial nonce to use for the entity. Note: make sure to keep updating the
   nonce when generating new transactions. To query for current account nonce
@@ -107,28 +113,25 @@ export ENTITY_ID=+MJpnSTzc11dNI5emMa+asCJH5cxBiBCcpbYE4XBdso=
 export GENESIS_JSON=/tmp/runtime-example/net-runner/network/genesis.json
 export RUNTIME_ID=8000000000000000000000000000000000000000000000000000000001234567
 export RUNTIME_DESCRIPTOR=/tmp/runtime-example/runtime_descriptor.json
+export VALID_FROM=10 # Replace with the epoch you chose.
 export NONCE=0
 ```
 
-Prepare a runtime descriptor:
+Prepare a runtime descriptor. The `simple-keyvalue` runtime reports version
+`0.0.0`, encoded as `{}` in the deployment.
 
 ```
 cat << EOF > "${RUNTIME_DESCRIPTOR}"
 {
-  "v": 2,
+  "v": 3,
   "id": "${RUNTIME_ID}",
   "entity_id": "${ENTITY_ID}",
   "genesis": {
     "state_root": "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a",
-    "state": null,
-    "storage_receipts": null,
     "round": 0
   },
   "kind": 1,
   "tee_hardware": 0,
-  "versions": {
-    "version": {}
-  },
   "executor": {
     "group_size": 1,
     "group_backup_size": 0,
@@ -137,17 +140,12 @@ cat << EOF > "${RUNTIME_DESCRIPTOR}"
     "max_messages": 32
   },
   "txn_scheduler": {
-    "algorithm": "simple",
     "batch_flush_timeout": 1000000000,
     "max_batch_size": 1000,
     "max_batch_size_bytes": 16777216,
-    "propose_batch_timeout": 5
+    "propose_batch_timeout": 5000000000
   },
   "storage": {
-    "group_size": 1,
-    "min_write_replication": 1,
-    "max_apply_write_log_entries": 100000,
-    "max_apply_ops": 2,
     "checkpoint_interval": 10000,
     "checkpoint_num_kept": 2,
     "checkpoint_chunk_size": 8388608
@@ -160,7 +158,13 @@ cat << EOF > "${RUNTIME_DESCRIPTOR}"
     }
   },
   "staking": {},
-  "governance_model": "entity"
+  "governance_model": "entity",
+  "deployments": [
+    {
+      "version": {},
+      "valid_from": ${VALID_FROM}
+    }
+  ]
 }
 EOF
 ```
@@ -177,7 +181,7 @@ oasis-node registry runtime gen_register \
   --genesis.file $GENESIS_JSON \
   --signer.backend file \
   --signer.dir $ENTITY_DIR \
-  --runtime.descriptor /tmp/runtime-example/runtime-descriptor.json
+  --runtime.descriptor "$RUNTIME_DESCRIPTOR" \
   --debug.dont_blame_oasis \
   --debug.allow_test_keys
 ```
@@ -227,20 +231,15 @@ Should give output similar to
 
 ```
 {
-  "v": 2,
+  "v": 3,
   "id": "8000000000000000000000000000000000000000000000000000000001234567",
   "entity_id": "+MJpnSTzc11dNI5emMa+asCJH5cxBiBCcpbYE4XBdso=",
   "genesis": {
     "state_root": "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a",
-    "state": null,
-    "storage_receipts": null,
     "round": 0
   },
   "kind": 1,
   "tee_hardware": 0,
-  "versions": {
-    "version": {}
-  },
   "executor": {
     "group_size": 1,
     "group_backup_size": 0,
@@ -249,17 +248,12 @@ Should give output similar to
     "max_messages": 32
   },
   "txn_scheduler": {
-    "algorithm": "simple",
     "batch_flush_timeout": 1000000000,
     "max_batch_size": 1000,
     "max_batch_size_bytes": 16777216,
-    "propose_batch_timeout": 5
+    "propose_batch_timeout": 5000000000
   },
   "storage": {
-    "group_size": 1,
-    "min_write_replication": 1,
-    "max_apply_write_log_entries": 100000,
-    "max_apply_ops": 2,
     "checkpoint_interval": 10000,
     "checkpoint_num_kept": 2,
     "checkpoint_chunk_size": 8388608
@@ -271,8 +265,16 @@ Should give output similar to
       }
     }
   },
-  "staking": {},
-  "governance_model": "entity"
+  "staking": {
+    "min_in_message_fee": "0"
+  },
+  "governance_model": "entity",
+  "deployments": [
+    {
+      "version": {},
+      "valid_from": 10
+    }
+  ]
 }
 ```
 
@@ -380,6 +382,11 @@ oasis-node registry entity update \
   --signer.dir $ENTITY_DIR  \
   --entity.node.id $NODE_ID
 
+# Use the next nonce after the successful runtime registration.
+ENTITY_ADDRESS=$(oasis-node stake pubkey2address --public_key "$ENTITY_ID")
+NONCE=$(oasis-node stake account nonce --address "$ADDR" \
+  --stake.account.address "$ENTITY_ADDRESS")
+
 oasis-node registry entity gen_register \
   --genesis.file $GENESIS_JSON \
   --signer.backend file \
@@ -408,9 +415,9 @@ state:
 ```
 oasis-node registry entity list -a $ADDR -v
 
-{"v":1,"id":"JTUtHd4XYQjh//e6eYU7Pa/XMFG88WE+jixvceIfWrk=","nodes":["LQu4ZtFg8OJ0MC4M4QMeUR7Is6Xt4A/CW+PK/7TPiH0="]}
-{"v":1,"id":"+MJpnSTzc11dNI5emMa+asCJH5cxBiBCcpbYE4XBdso=","nodes":["vWUfSmjrHSlN5tSSO3/Qynzx+R/UlwPV9u+lnodQ00c="]}
-{"v":1,"id":"TqUyj5Q+9vZtqu10yw6Zw7HEX3Ywe0JQA9vHyzY47TU=","allow_entity_signed_nodes":true}
+{"v":2,"id":"JTUtHd4XYQjh//e6eYU7Pa/XMFG88WE+jixvceIfWrk=","nodes":["LQu4ZtFg8OJ0MC4M4QMeUR7Is6Xt4A/CW+PK/7TPiH0="]}
+{"v":2,"id":"+MJpnSTzc11dNI5emMa+asCJH5cxBiBCcpbYE4XBdso=","nodes":["vWUfSmjrHSlN5tSSO3/Qynzx+R/UlwPV9u+lnodQ00c="]}
+{"v":2,"id":"TqUyj5Q+9vZtqu10yw6Zw7HEX3Ywe0JQA9vHyzY47TU="}
 ```
 
 <!-- markdownlint-enable line-length -->
@@ -428,8 +435,8 @@ oasis-node registry runtime list -a $ADDR -v
 
 :::info
 
-You might need to wait few seconds for an epoch
-transition so that the node is registered and runtime gets resumed.
+Committee election runs with epoch transitions. The runtime can resume once
+its node is eligible for election and the network reaches `VALID_FROM`.
 
 :::
 
