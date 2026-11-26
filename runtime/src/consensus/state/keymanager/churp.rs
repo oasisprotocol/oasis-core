@@ -76,7 +76,7 @@ mod test {
         let mock_consensus_root = Root {
             version: 1,
             root_type: RootType::State,
-            hash: Hash::from("8e39bf193f8a954ab8f8d7cb6388c591fd0785ea060bbd8e3752e266b54499d3"),
+            hash: Hash::from("af4c960d7c4e3e090c278125ea2edff45895e20a3b96103be480cbc67870819d"),
             ..Default::default()
         };
         let mkvs = Tree::builder()

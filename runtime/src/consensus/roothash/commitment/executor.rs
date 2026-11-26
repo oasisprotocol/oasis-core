@@ -102,6 +102,10 @@ pub enum ExecutorCommitmentFailure {
 /// The header of an executor commitment.
 #[derive(Clone, Debug, Default, PartialEq, Eq, cbor::Encode, cbor::Decode)]
 pub struct ExecutorCommitmentHeader {
+    // The public key of the node that scheduled transactions and prepared
+    // the proposal.
+    pub scheduler_id: PublicKey,
+
     /// The compute results header.
     pub header: ComputeResultsHeader,
 
@@ -307,6 +311,9 @@ mod tests {
 
         let body = ExecutorCommitment {
             header: ExecutorCommitmentHeader {
+                scheduler_id: PublicKey::from(
+                    "7e57baaad01fffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                ),
                 header: ComputeResultsHeader {
                     round: 42,
                     previous_hash: empty.encoded_hash(),
