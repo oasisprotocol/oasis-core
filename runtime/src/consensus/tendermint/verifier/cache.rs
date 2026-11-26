@@ -5,13 +5,25 @@ use tendermint_light_client::types::LightBlock as TMLightBlock;
 
 use crate::common::crypto::{hash::Hash, signature::PublicKey};
 
+/// Verified runtime header.
+pub struct VerifiedRuntimeHeader {
+    /// Hash of the verified runtime header.
+    pub hash: Hash,
+
+    /// Height of the verified runtime header.
+    pub height: u64,
+
+    /// Epoch of the verified runtime header.
+    pub epoch: u64,
+}
+
 /// Verifier cache.
 pub struct Cache {
     pub last_verified_height: u64,
     pub last_verified_round: u64,
     pub last_verified_epoch: u64,
     pub last_verified_block: Option<TMLightBlock>,
-    pub verified_state_roots: lru::LruCache<u64, (Hash, u64)>,
+    pub verified_runtime_headers: lru::LruCache<u64, VerifiedRuntimeHeader>,
     pub host_node_id: PublicKey,
 }
 
@@ -43,7 +55,7 @@ impl Cache {
             last_verified_round: 0,
             last_verified_epoch: 0,
             last_verified_block: None,
-            verified_state_roots: lru::LruCache::new(NonZeroUsize::new(128).unwrap()),
+            verified_runtime_headers: lru::LruCache::new(NonZeroUsize::new(128).unwrap()),
             host_node_id,
         }
     }
