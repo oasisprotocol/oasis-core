@@ -62,6 +62,7 @@ impl Block {
 ///
 /// This should be kept in sync with go/roothash/api/block/header.go.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum HeaderType {
     #[default]

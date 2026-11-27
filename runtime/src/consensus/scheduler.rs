@@ -35,6 +35,7 @@ pub struct CommitteeNode {
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, cbor::Encode, cbor::Decode,
 )]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum CommitteeKind {
     /// An invalid committee (should never appear on the wire).

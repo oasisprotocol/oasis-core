@@ -23,6 +23,7 @@ pub trait Node {
 
 /// Storage root type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum RootType {
     /// Invalid or uninitialized storage root type.

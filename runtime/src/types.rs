@@ -420,9 +420,9 @@ pub struct RuntimeInfoResponse {
 }
 
 /// Batch execution mode.
-#[derive(Clone, Debug, PartialEq, Eq, cbor::Encode, cbor::Decode)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, cbor::Encode, cbor::Decode)]
 #[cbor(with_default)]
-#[derive(Default)]
+#[repr(u8)]
 pub enum ExecutionMode {
     /// Execution mode where the batch of transactions is executed as-is without the ability to
     /// perform and modifications to the batch.
@@ -498,9 +498,9 @@ pub struct RuntimeNotifyEvent {
     pub tags: Vec<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Debug, cbor::Encode, cbor::Decode)]
+#[derive(Clone, Copy, Debug, Default, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u8)]
-#[derive(Default)]
 pub enum MessageType {
     /// Invalid message (should never be seen on the wire).
     #[default]

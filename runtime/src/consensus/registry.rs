@@ -436,6 +436,7 @@ impl Node {
 
 /// Runtime kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u32)]
 pub enum RuntimeKind {
     /// Invalid runtime that should never be explicitly set.
@@ -638,6 +639,7 @@ pub struct RuntimeAdmissionPolicy {
 
 /// Runtime governance model.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum RuntimeGovernanceModel {
     /// Invalid model that should never be explicitly set.
@@ -841,6 +843,7 @@ impl SGXAttestation {
 
 /// TEE hardware implementation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum TEEHardware {
     /// Non-TEE implementation.

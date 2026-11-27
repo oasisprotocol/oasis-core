@@ -19,10 +19,9 @@ impl SessionID {
 }
 
 /// RPC call kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
 #[cbor(with_default)]
 #[repr(u8)]
-#[derive(Default)]
 pub enum Kind {
     /// A secure RPC call using an encrypted and authenticated Noise session.
     #[default]

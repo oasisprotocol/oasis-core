@@ -84,6 +84,7 @@ impl ComputeResultsHeader {
 
 /// The executor commitment failure reason.
 #[derive(Clone, Debug, Default, PartialEq, Eq, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum ExecutorCommitmentFailure {
     /// Indicates that no failure has occurred.

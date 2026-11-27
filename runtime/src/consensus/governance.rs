@@ -15,6 +15,7 @@ use crate::{
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, cbor::Encode, cbor::Decode,
 )]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum Vote {
     /// Invalid vote that should never be explicitly set.
