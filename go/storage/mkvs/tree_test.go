@@ -1078,6 +1078,76 @@ func TestPrefixLeafMissingDirtyParent(t *testing.T) {
 	require.ErrorIs(t, err, errLeafNodeMissing, "Insert")
 }
 
+func testPrefixLeafMissingBelowRoot(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+	tree := New(nil, ndb, node.RootTypeState).(*tree)
+	defer tree.Close()
+
+	prefixLeafTestInsert(t, tree, "foo", "foo/a", "foo/b", "zzz")
+	prefixLeafTestCommit(t, tree, 0)
+	prefixLeafTestInsert(t, tree, "foo0")
+
+	// Simulate the dirty internal node "foo" below the root missing its leaf node.
+	root := tree.cache.pendingRoot.Node.(*node.InternalNode)
+	fooPtr := root.Left
+	fooNode := fooPtr.Node.(*node.InternalNode)
+	require.False(t, fooNode.Clean, "internal node should be dirty")
+	leaf := fooNode.LeafNode.Node
+	fooNode.LeafNode.Node = nil
+
+	// The removal fails before modifying the tree, so the subtree must remain linked and the tree
+	// must remain usable.
+	err := tree.Remove(ctx, []byte("foo/a"))
+	require.ErrorIs(t, err, errLeafNodeMissing, "Remove")
+	require.NotErrorIs(t, err, ErrInconsistent, "Remove")
+	require.Same(t, fooPtr, root.Left, "subtree should remain linked")
+
+	// Committing must fail regardless of the node database backend.
+	_, _, err = tree.Commit(ctx, testNs, 1)
+	require.ErrorIs(t, err, errLeafNodeMissing, "Commit")
+
+	// Once the leaf node is available again, nothing must have been lost.
+	fooNode.LeafNode.Node = leaf
+	err = tree.Remove(ctx, []byte("foo/a"))
+	require.NoError(t, err, "Remove")
+	rootHash := prefixLeafTestCommit(t, tree, 1)
+	require.Equal(t, prefixLeafTestRoot(t, "foo", "foo/b", "foo0", "zzz"), rootHash, "root hash")
+}
+
+func TestRemoveFailureAfterModification(t *testing.T) {
+	ctx := context.Background()
+	tree := New(nil, nil, node.RootTypeState).(*tree)
+	defer tree.Close()
+
+	prefixLeafTestInsert(t, tree, "foo/a", "foo/b", "zzz")
+	prefixLeafTestCommit(t, tree, 0)
+
+	// Make the sibling of "foo/a" unavailable so that the removal fails after "foo/a" has already
+	// been removed from the in-memory tree.
+	inode := tree.cache.pendingRoot.Node.(*node.InternalNode).Left.Node.(*node.InternalNode)
+	inode.Right = &node.Pointer{Clean: true, Hash: hash.NewFromBytes([]byte("unavailable"))}
+
+	err := tree.Remove(ctx, []byte("foo/a"))
+	require.ErrorIs(t, err, ErrInconsistent, "Remove")
+	require.ErrorIs(t, err, db.ErrNodeNotFound, "Remove")
+
+	// The tree must no longer be usable.
+	_, err = tree.Get(ctx, []byte("zzz"))
+	require.ErrorIs(t, err, ErrInconsistent, "Get")
+	err = tree.Insert(ctx, []byte("foo/c"), prefixLeafTestValue)
+	require.ErrorIs(t, err, ErrInconsistent, "Insert")
+	err = tree.Remove(ctx, []byte("zzz"))
+	require.ErrorIs(t, err, ErrInconsistent, "Remove")
+	_, _, err = tree.Commit(ctx, testNs, 1)
+	require.ErrorIs(t, err, ErrInconsistent, "Commit")
+
+	it := tree.NewIterator(ctx)
+	defer it.Close()
+	it.Rewind()
+	require.False(t, it.Valid(), "iterator should be invalid")
+	require.ErrorIs(t, it.Err(), ErrInconsistent, "iterator")
+}
+
 func testPrefixLeafPromoted(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
 	ctx := context.Background()
 	valueCapacity := 2*prefixLeafTestSize("foo") + prefixLeafTestSize("foo/a")
@@ -2627,6 +2697,7 @@ func testBackend(
 		{"PrefixLeafDirtyParent", testPrefixLeafDirtyParent},
 		{"PrefixLeafInsertCached", testPrefixLeafInsertCached},
 		{"PrefixLeafRandomEviction", testPrefixLeafRandomEviction},
+		{"PrefixLeafMissingBelowRoot", testPrefixLeafMissingBelowRoot},
 		{"PrefixLeafPromoted", testPrefixLeafPromoted},
 		{"DebugDump", testDebugDumpLocal},
 		{"OnCommitHooks", testOnCommitHooks},

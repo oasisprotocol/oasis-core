@@ -1,10 +1,12 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashSet},
     fs::File,
     io::BufReader,
     iter,
     iter::FromIterator,
     path::Path,
+    rc::Rc,
 };
 
 use crate::storage::mkvs::{
@@ -761,6 +763,19 @@ fn test_node_eviction() {
 
 const PREFIX_LEAF_TEST_VALUE: &[u8] = b"0123456789";
 
+/// Root hash of a tree containing the given keys with the prefix leaf test value.
+fn prefix_leaf_test_root<'a>(keys: impl IntoIterator<Item = &'a str>) -> Hash {
+    let mut tree = Tree::builder()
+        .with_capacity(0, 0)
+        .with_root_type(RootType::State)
+        .build(Box::new(NoopReadSyncer));
+    for key in keys {
+        tree.insert(key.as_bytes(), PREFIX_LEAF_TEST_VALUE)
+            .expect("insert");
+    }
+    Tree::commit(&mut tree, Default::default(), 0).expect("commit")
+}
+
 /// A tree without a read syncer and with unlimited cache capacity containing the given keys.
 fn prefix_leaf_test_local_tree(keys: &[&str]) -> Tree {
     let mut tree = Tree::builder()
@@ -773,6 +788,11 @@ fn prefix_leaf_test_local_tree(keys: &[&str]) -> Tree {
     }
     Tree::commit(&mut tree, Default::default(), 0).expect("commit");
     tree
+}
+
+fn is_tree_error(err: &anyhow::Error, expected: TreeError) -> bool {
+    err.downcast_ref::<TreeError>()
+        .is_some_and(|err| std::mem::discriminant(err) == std::mem::discriminant(&expected))
 }
 
 /// A tree that is used across commits, backed by a protocol server that receives all of its
@@ -837,17 +857,7 @@ impl<'a> PrefixLeafTestTree<'a> {
     /// to the protocol server.
     fn commit(&mut self) {
         let root = Tree::commit(&mut self.tree, Default::default(), 0).expect("commit");
-
-        let mut expected = Tree::builder()
-            .with_capacity(0, 0)
-            .with_root_type(RootType::State)
-            .build(Box::new(NoopReadSyncer));
-        for key in &self.keys {
-            expected
-                .insert(key.as_bytes(), PREFIX_LEAF_TEST_VALUE)
-                .expect("insert");
-        }
-        let expected_root = Tree::commit(&mut expected, Default::default(), 0).expect("commit");
+        let expected_root = prefix_leaf_test_root(self.keys.iter().map(String::as_str));
         assert_eq!(root, expected_root, "root hash (keys: {:?})", self.keys);
 
         self.server
@@ -1006,6 +1016,90 @@ fn test_prefix_leaf_random_eviction() {
         server.apply_existing(&write_log, root, new_root, Default::default(), 0);
         root = new_root;
     }
+}
+
+#[test]
+fn test_prefix_leaf_missing_below_root() {
+    let mut tree = prefix_leaf_test_local_tree(&["foo", "foo/a", "foo/b", "zzz"]);
+    tree.insert(b"foo0", PREFIX_LEAF_TEST_VALUE)
+        .expect("insert");
+
+    // Simulate the dirty internal node "foo" below the root missing its leaf node.
+    let root_node = tree.cache.borrow().get_pending_root().borrow().get_node();
+    let foo_ptr = noderef_as!(root_node, Internal).left.clone();
+    let foo_node = foo_ptr.borrow().get_node();
+    let leaf_ptr = noderef_as!(foo_node, Internal).leaf_node.clone();
+    let leaf = leaf_ptr.borrow_mut().node.take();
+
+    // The removal fails before modifying the tree, so the subtree must remain linked and the tree
+    // must remain usable.
+    let err = tree.remove(b"foo/a").expect_err("remove should fail");
+    assert!(is_tree_error(&err, TreeError::LeafNodeMissing), "{:?}", err);
+    assert!(
+        Rc::ptr_eq(&foo_ptr, &noderef_as!(root_node, Internal).left),
+        "subtree should remain linked"
+    );
+
+    // Once the leaf node is available again, nothing must have been lost.
+    leaf_ptr.borrow_mut().node = leaf;
+    tree.remove(b"foo/a").expect("remove");
+    let root_hash = Tree::commit(&mut tree, Default::default(), 0).expect("commit");
+    assert_eq!(
+        root_hash,
+        prefix_leaf_test_root(["foo", "foo/b", "foo0", "zzz"]),
+        "root hash"
+    );
+}
+
+#[test]
+fn test_remove_failure_after_modification() {
+    let mut tree = prefix_leaf_test_local_tree(&["foo/a", "foo/b", "zzz"]);
+
+    // Make the sibling of "foo/a" unavailable.
+    let root_node = tree.cache.borrow().get_pending_root().borrow().get_node();
+    let inode = noderef_as!(root_node, Internal).left.borrow().get_node();
+    noderef_as_mut!(inode, Internal).right = Rc::new(RefCell::new(NodePointer {
+        clean: true,
+        hash: Hash::digest_bytes(b"unavailable"),
+        ..Default::default()
+    }));
+    let is_inconsistent = |err: &anyhow::Error| is_tree_error(err, TreeError::Inconsistent);
+
+    // A removal that fails before modifying the tree keeps the tree usable.
+    let err = tree.remove(b"foo/b").expect_err("remove should fail");
+    assert!(
+        !is_inconsistent(&err),
+        "tree should remain usable: {:?}",
+        err
+    );
+    tree.get(b"zzz").expect("get");
+
+    // A removal that fails after "foo/a" has already been removed makes the tree unusable.
+    let err = tree.remove(b"foo/a").expect_err("remove should fail");
+    assert!(
+        is_inconsistent(&err),
+        "tree should be inconsistent: {:?}",
+        err
+    );
+
+    assert!(is_inconsistent(&tree.get(b"zzz").expect_err("get")));
+    assert!(is_inconsistent(
+        &tree
+            .insert(b"foo/c", PREFIX_LEAF_TEST_VALUE)
+            .expect_err("insert")
+    ));
+    assert!(is_inconsistent(&tree.remove(b"zzz").expect_err("remove")));
+    assert!(is_inconsistent(
+        &Tree::commit(&mut tree, Default::default(), 0).expect_err("commit")
+    ));
+
+    let mut it = tree.iter();
+    it.rewind();
+    assert!(!it.is_valid(), "iterator should be invalid");
+    assert!(
+        it.error().as_ref().is_some_and(is_inconsistent),
+        "iterator error"
+    );
 }
 
 #[test]

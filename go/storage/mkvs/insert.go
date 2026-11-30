@@ -17,8 +17,8 @@ func (t *tree) Insert(ctx context.Context, key, value []byte) error {
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return err
 	}
 
 	// Remember where the path from root to target node ends (will end).

@@ -13,8 +13,8 @@ func (t *tree) PrefetchPrefixes(ctx context.Context, prefixes [][]byte, limit ui
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return err
 	}
 	if t.cache.rs == syncer.NopReadSyncer {
 		// If there is no remote syncer, we just do nothing.
@@ -56,8 +56,8 @@ func (t *tree) SyncGetPrefixes(ctx context.Context, request *syncer.GetPrefixesR
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return nil, ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return nil, err
 	}
 	if !request.Tree.Root.Equal(&t.cache.syncRoot) {
 		return nil, syncer.ErrInvalidRoot

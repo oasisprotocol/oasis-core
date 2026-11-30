@@ -115,6 +115,9 @@ impl Builder {
 pub struct Tree {
     pub(crate) cache: RefCell<Box<LRUCache>>,
     pub(crate) root_type: RootType,
+    /// Set when an operation failed after it has already modified the in-memory tree. Such a tree
+    /// can no longer be used.
+    inconsistent: bool,
 }
 
 // Tree is Send as long as ownership of internal Rcs cannot leak out via any of its methods.
@@ -136,6 +139,7 @@ impl Tree {
                 root_type,
             )),
             root_type,
+            inconsistent: false,
         };
 
         if let Some(root) = opts.root {
@@ -155,6 +159,14 @@ impl Tree {
     /// Return an builder struct to chain configuration calls on.
     pub fn builder() -> Builder {
         Builder::new()
+    }
+
+    /// Return an error in case the tree can no longer be used.
+    fn check_usable(&self) -> Result<()> {
+        if self.inconsistent {
+            return Err(TreeError::Inconsistent.into());
+        }
+        Ok(())
     }
 }
 
