@@ -3,7 +3,8 @@ use anyhow::Result;
 use crate::storage::mkvs::{
     cache::Cache,
     tree::{
-        Depth, Key, KeyTrait, NodeBox, NodeKind, NodePointer, NodePtrRef, NodeRef, Tree, Value,
+        Depth, Key, KeyTrait, NodeBox, NodeKind, NodePointer, NodePtrRef, NodeRef, Tree, TreeError,
+        Value,
     },
 };
 
@@ -81,7 +82,13 @@ impl Tree {
 
                     // Fetch and check the remaining children.
                     // NOTE: The leaf node is always included with the internal node.
-                    remaining_leaf = n.leaf_node.borrow().node.clone();
+                    let leaf_ptr = n.leaf_node.borrow();
+                    if !leaf_ptr.is_null() && leaf_ptr.node.is_none() {
+                        // Never treat an existing leaf as removed.
+                        return Err(TreeError::LeafNodeMissing.into());
+                    }
+                    remaining_leaf = leaf_ptr.node.clone();
+                    drop(leaf_ptr);
                     remaining_left = self
                         .cache
                         .borrow_mut()

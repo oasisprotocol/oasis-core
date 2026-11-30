@@ -83,7 +83,7 @@ func (t *tree) commitWithHooks(
 	}
 	defer batch.Reset()
 
-	rootHash, err := doCommit(ctx, t.cache, batch, t.cache.pendingRoot, nil)
+	rootHash, err := doCommit(ctx, t.cache, batch, t.cache.pendingRoot, nil, false)
 	if err != nil {
 		return nil, hash.Hash{}, err
 	}
@@ -147,21 +147,37 @@ func (t *tree) commitWithHooks(
 // doCommit commits all dirty nodes and values into the underlying node
 // database. This operation may cause committed nodes and values to be
 // evicted from the in-memory cache.
+//
+// The embedded flag must be set for the leaf node of an internal node. Such
+// a leaf is cached together with its internal node and must never become
+// eligible for eviction on its own.
 func doCommit(
 	ctx context.Context,
 	cache *cache,
 	batch db.Batch,
 	ptr *node.Pointer,
 	parent *node.Pointer,
+	embedded bool,
 ) (hash.Hash, error) {
 	if ptr == nil {
 		var h hash.Hash
 		h.Empty()
 		return h, nil
 	}
+	if embedded && ptr.Node == nil {
+		// The leaf node is always stored together with its internal node.
+		return hash.Hash{}, errLeafNodeMissing
+	}
 	if ptr.Clean {
 		if err := batch.VisitCleanNode(ptr, parent); err != nil {
 			return hash.Hash{}, err
+		}
+		if _, isLeaf := ptr.Node.(*node.LeafNode); isLeaf && !embedded && ptr.LRU == nil {
+			// A leaf that is no longer stored on an internal node (e.g., because the internal
+			// node was collapsed during removal) is not yet eligible for eviction.
+			batch.OnCommit(func() {
+				cache.commitNode(ptr)
+			})
 		}
 		return ptr.Hash, nil
 	}
@@ -188,12 +204,12 @@ func doCommit(
 		}
 
 		// Commit internal leaf (considered to be on the same depth as the internal node).
-		if _, err := doCommit(ctx, cache, batch, n.LeafNode, ptr); err != nil {
+		if _, err := doCommit(ctx, cache, batch, n.LeafNode, ptr, true); err != nil {
 			return hash.Hash{}, err
 		}
 
 		for _, subNode := range []*node.Pointer{n.Left, n.Right} {
-			if _, err := doCommit(ctx, cache, batch, subNode, ptr); err != nil {
+			if _, err := doCommit(ctx, cache, batch, subNode, ptr, false); err != nil {
 				return hash.Hash{}, err
 			}
 		}
@@ -234,8 +250,10 @@ func doCommit(
 
 	batch.OnCommit(func() {
 		ptr.Clean = true
-		// Make node eligible for eviction.
-		cache.commitNode(ptr)
+		if !embedded {
+			// Make node eligible for eviction.
+			cache.commitNode(ptr)
+		}
 	})
 
 	return ptr.Hash, nil

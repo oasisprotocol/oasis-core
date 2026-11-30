@@ -27,6 +27,8 @@ var (
 	// ErrDepthOverflow is the error when the depth would exceed the maximum
 	// value.
 	ErrDepthOverflow = errors.New("mkvs: depth overflow")
+
+	errLeafNodeNotAvailable = errors.New("mkvs: failed to marshal leaf node: leaf node not available")
 )
 
 const (
@@ -414,10 +416,13 @@ func (n *InternalNode) ExtractUnchecked() Node {
 func (n *InternalNode) CompactMarshalBinaryV0() (data []byte, err error) {
 	// Internal node's LeafNode is always marshaled along the internal node.
 	var leafNodeBinary []byte
-	if n.LeafNode == nil {
+	switch {
+	case n.LeafNode == nil:
 		leafNodeBinary = make([]byte, 1)
 		leafNodeBinary[0] = PrefixNilNode
-	} else {
+	case n.LeafNode.Node == nil:
+		return nil, errLeafNodeNotAvailable
+	default:
 		if leafNodeBinary, err = n.LeafNode.Node.MarshalBinary(); err != nil {
 			return nil, fmt.Errorf("mkvs: failed to marshal leaf node: %w", err)
 		}
@@ -448,10 +453,13 @@ func (n *InternalNode) CompactMarshalBinaryV1() (data []byte, err error) {
 func (n *InternalNode) MarshalBinary() (data []byte, err error) {
 	// Internal node's LeafNode is always marshaled along the internal node.
 	var leafNodeBinary []byte
-	if n.LeafNode == nil {
+	switch {
+	case n.LeafNode == nil:
 		leafNodeBinary = make([]byte, 1)
 		leafNodeBinary[0] = PrefixNilNode
-	} else {
+	case n.LeafNode.Node == nil:
+		return nil, errLeafNodeNotAvailable
+	default:
 		if leafNodeBinary, err = n.LeafNode.Node.MarshalBinary(); err != nil {
 			return nil, fmt.Errorf("mkvs: failed to marshal leaf node: %w", err)
 		}

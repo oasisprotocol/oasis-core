@@ -103,6 +103,10 @@ func (t *tree) doRemove(
 		var remainingLeaf node.Node
 		if n.LeafNode != nil {
 			// NOTE: The leaf node is always included with the internal node.
+			if n.LeafNode.Node == nil {
+				// Never treat an existing leaf as removed.
+				return nil, false, nil, errLeafNodeMissing
+			}
 			remainingLeaf = n.LeafNode.Node
 		}
 		remainingLeft, err := t.cache.derefNodePtr(ctx, n.Left, t.newFetcherSyncGet(key, true))
