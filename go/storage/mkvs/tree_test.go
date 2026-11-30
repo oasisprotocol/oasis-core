@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"testing"
@@ -886,9 +887,10 @@ func testNodeEviction(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
 	_, _, err = tree.Commit(ctx, testNs, 1)
 	require.NoError(t, err, "Commit")
 
-	// Only a subset of nodes should remain in cache.
+	// Only a subset of nodes should remain in cache. Leaves of internal nodes are cached together
+	// with their internal node and are not accounted for in the leaf value size.
 	require.EqualValues(t, 128, tree.cache.internalNodeCount, "Cache.InternalNodeCount")
-	require.EqualValues(t, 14912, tree.cache.valueSize, "Cache.LeafValueSize")
+	require.EqualValues(t, 13490, tree.cache.valueSize, "Cache.LeafValueSize")
 }
 
 func testDoubleInsertWithEviction(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
@@ -912,6 +914,258 @@ func testDoubleInsertWithEviction(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) 
 
 	_, _, err = tree.Commit(ctx, testNs, 1)
 	require.NoError(t, err, "Commit")
+}
+
+var prefixLeafTestValue = []byte("0123456789")
+
+// prefixLeafTestSize returns the leaf cache size of a leaf with the given key and the test value.
+func prefixLeafTestSize(key string) uint64 {
+	return node.LeafNodeSize + uint64(len(key)+len(prefixLeafTestValue))
+}
+
+// prefixLeafTestRoot returns the root hash of a tree containing the given keys with the test value.
+func prefixLeafTestRoot(t *testing.T, keys ...string) hash.Hash {
+	ctx := context.Background()
+	tree := New(nil, nil, node.RootTypeState, Capacity(0, 0))
+	defer tree.Close()
+
+	for _, key := range keys {
+		err := tree.Insert(ctx, []byte(key), prefixLeafTestValue)
+		require.NoError(t, err, "Insert")
+	}
+	_, rootHash, err := tree.Commit(ctx, testNs, 0)
+	require.NoError(t, err, "Commit")
+	return rootHash
+}
+
+func prefixLeafTestInsert(t *testing.T, tree Tree, keys ...string) {
+	for _, key := range keys {
+		err := tree.Insert(context.Background(), []byte(key), prefixLeafTestValue)
+		require.NoError(t, err, "Insert")
+	}
+}
+
+func prefixLeafTestGet(t *testing.T, tree Tree, keys ...string) {
+	for _, key := range keys {
+		value, err := tree.Get(context.Background(), []byte(key))
+		require.NoError(t, err, "Get")
+		require.Equal(t, prefixLeafTestValue, value, "Get(%q)", key)
+	}
+}
+
+func prefixLeafTestCommit(t *testing.T, tree Tree, version uint64) hash.Hash {
+	_, rootHash, err := tree.Commit(context.Background(), testNs, version)
+	require.NoError(t, err, "Commit")
+	return rootHash
+}
+
+// setupPrefixLeafTree creates a tree that is used across commits and whose leaf cache only fits
+// three leaves. The tree contains the internal node "foo" carrying the prefix leaf "foo" (inserted
+// and committed by this tree instance) with the children "foo/a" and "foo/b", plus "zzz".
+//
+// The operations make "foo/a" get evicted and "foo" be the least recently used leaf, in case prefix
+// leaves would be tracked by the leaf cache separately from their internal node.
+func setupPrefixLeafTree(t *testing.T, ndb db.NodeDB) Tree {
+	tree := New(nil, ndb, node.RootTypeState, Capacity(0, prefixLeafTestSize("foo")+2*prefixLeafTestSize("foo/a")))
+
+	prefixLeafTestInsert(t, tree, "foo", "foo/a", "foo/b")
+	prefixLeafTestCommit(t, tree, 0)
+	prefixLeafTestGet(t, tree, "foo")
+	prefixLeafTestInsert(t, tree, "zzz")
+	prefixLeafTestCommit(t, tree, 1)
+	prefixLeafTestGet(t, tree, "foo/b", "zzz")
+	return tree
+}
+
+func testPrefixLeafRemove(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+	tree := setupPrefixLeafTree(t, ndb)
+	defer tree.Close()
+
+	// Removing "foo/a" needs to fetch it from the node database which causes leaf eviction. This
+	// must not affect the prefix leaf "foo".
+	err := tree.Remove(ctx, []byte("foo/a"))
+	require.NoError(t, err, "Remove")
+	prefixLeafTestGet(t, tree, "foo", "foo/b", "zzz")
+
+	rootHash := prefixLeafTestCommit(t, tree, 2)
+	require.Equal(t, prefixLeafTestRoot(t, "foo", "foo/b", "zzz"), rootHash, "root hash")
+}
+
+func testPrefixLeafRemoveTwoChildren(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+	tree := New(nil, ndb, node.RootTypeState, Capacity(0, 2*prefixLeafTestSize("foo/a")+2*prefixLeafTestSize("foo\x80")))
+	defer tree.Close()
+
+	// Internal node "foo" carrying the prefix leaf "foo", with the left child {foo/a, foo/b} and the
+	// right child {foo\x80, foo\x81}. The operations make "foo/a" get evicted and "foo" be the least
+	// recently used leaf, in case prefix leaves would be tracked by the leaf cache separately.
+	prefixLeafTestInsert(t, tree, "foo", "foo/a", "foo/b", "foo\x80")
+	prefixLeafTestCommit(t, tree, 0)
+	prefixLeafTestGet(t, tree, "foo")
+	prefixLeafTestInsert(t, tree, "foo\x81")
+	prefixLeafTestCommit(t, tree, 1)
+	prefixLeafTestGet(t, tree, "foo/b", "foo\x80", "foo\x81")
+
+	// After the removal, the internal node "foo" still has three children and must be committed with
+	// its prefix leaf.
+	err := tree.Remove(ctx, []byte("foo/a"))
+	require.NoError(t, err, "Remove")
+	rootHash := prefixLeafTestCommit(t, tree, 2)
+	require.Equal(t, prefixLeafTestRoot(t, "foo", "foo/b", "foo\x80", "foo\x81"), rootHash, "root hash")
+}
+
+func testPrefixLeafDirtyParent(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+	tree := setupPrefixLeafTree(t, ndb)
+	defer tree.Close()
+
+	// Make the internal node "foo" dirty, then fetch "foo/a" from the node database which causes
+	// leaf eviction. This must not affect the prefix leaf "foo" or the rest of the dirty subtree.
+	prefixLeafTestInsert(t, tree, "foo0")
+	prefixLeafTestGet(t, tree, "foo/a", "foo", "foo/b", "zzz")
+
+	err := tree.Remove(ctx, []byte("foo/b"))
+	require.NoError(t, err, "Remove")
+	rootHash := prefixLeafTestCommit(t, tree, 2)
+	require.Equal(t, prefixLeafTestRoot(t, "foo", "foo/a", "foo0", "zzz"), rootHash, "root hash")
+}
+
+func testPrefixLeafInsertCached(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+	tree := New(nil, ndb, node.RootTypeState, Capacity(0, 2*prefixLeafTestSize("foo")+prefixLeafTestSize("foo/a")))
+	defer tree.Close()
+
+	// The leaf "foo" is committed as a regular leaf and is then turned into a prefix leaf by
+	// inserting "foo/a". The operations make "foo/a" get evicted and "foo" be the least recently used
+	// leaf, in case the prefix leaf would remain tracked by the leaf cache.
+	prefixLeafTestInsert(t, tree, "foo", "zzz")
+	prefixLeafTestCommit(t, tree, 0)
+	prefixLeafTestGet(t, tree, "foo")
+	prefixLeafTestInsert(t, tree, "foo/a")
+	prefixLeafTestCommit(t, tree, 1)
+	prefixLeafTestGet(t, tree, "zzz")
+	prefixLeafTestInsert(t, tree, "yyy")
+	prefixLeafTestCommit(t, tree, 2)
+
+	err := tree.Remove(ctx, []byte("foo/a"))
+	require.NoError(t, err, "Remove")
+	prefixLeafTestGet(t, tree, "foo", "yyy", "zzz")
+
+	rootHash := prefixLeafTestCommit(t, tree, 3)
+	require.Equal(t, prefixLeafTestRoot(t, "foo", "yyy", "zzz"), rootHash, "root hash")
+}
+
+func TestPrefixLeafMissingDirtyParent(t *testing.T) {
+	ctx := context.Background()
+	tree := New(nil, nil, node.RootTypeState).(*tree)
+	defer tree.Close()
+
+	prefixLeafTestInsert(t, tree, "foo", "foo/a", "foo/b")
+	prefixLeafTestCommit(t, tree, 0)
+	prefixLeafTestInsert(t, tree, "foo0")
+
+	// Simulate a dirty internal node without its leaf node. It must not be treated as empty.
+	inode := tree.cache.pendingRoot.Node.(*node.InternalNode)
+	require.False(t, inode.Clean, "internal node should be dirty")
+	inode.LeafNode.Node = nil
+
+	_, err := tree.Get(ctx, []byte("foo/b"))
+	require.ErrorIs(t, err, errLeafNodeMissing, "Get")
+	err = tree.Remove(ctx, []byte("foo/b"))
+	require.ErrorIs(t, err, errLeafNodeMissing, "Remove")
+	err = tree.Insert(ctx, []byte("foo/c"), prefixLeafTestValue)
+	require.ErrorIs(t, err, errLeafNodeMissing, "Insert")
+}
+
+func testPrefixLeafPromoted(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+	valueCapacity := 2*prefixLeafTestSize("foo") + prefixLeafTestSize("foo/a")
+	tree := New(nil, ndb, node.RootTypeState, Capacity(0, valueCapacity)).(*tree)
+	defer tree.Close()
+
+	prefixLeafTestInsert(t, tree, "foo", "foo/a", "zzz")
+	prefixLeafTestCommit(t, tree, 0)
+
+	// Removing "foo/a" collapses the internal node "foo" into its leaf node, which then becomes a
+	// regular leaf that must be eligible for eviction once committed.
+	err := tree.Remove(ctx, []byte("foo/a"))
+	require.NoError(t, err, "Remove")
+	prefixLeafTestCommit(t, tree, 1)
+
+	fooPtr := tree.cache.pendingRoot.Node.(*node.InternalNode).Left
+	require.IsType(t, &node.LeafNode{}, fooPtr.Node)
+	require.NotNil(t, fooPtr.LRU, "leaf should be eligible for eviction")
+	require.EqualValues(t, prefixLeafTestSize("foo")+prefixLeafTestSize("zzz"), tree.cache.valueSize, "Cache.ValueSize")
+
+	// Under leaf cache pressure the leaf should be evicted and fetched again when needed.
+	prefixLeafTestInsert(t, tree, "yyy", "yyz")
+	prefixLeafTestCommit(t, tree, 2)
+	require.Nil(t, fooPtr.Node, "leaf should be evicted")
+	prefixLeafTestGet(t, tree, "foo", "yyy", "yyz", "zzz")
+
+	rootHash := prefixLeafTestCommit(t, tree, 3)
+	require.Equal(t, prefixLeafTestRoot(t, "foo", "yyy", "yyz", "zzz"), rootHash, "root hash")
+}
+
+func testPrefixLeafRandomEviction(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+	rng := rand.New(rand.NewSource(1))
+
+	// Use keys of which many are prefixes of other keys so that many internal nodes carry leaves.
+	var keys [][]byte
+	var genKeys func(prefix []byte)
+	genKeys = func(prefix []byte) {
+		if len(prefix) > 0 {
+			keys = append(keys, prefix)
+		}
+		if len(prefix) == 4 {
+			return
+		}
+		for _, c := range []byte("ab") {
+			genKeys(append(append([]byte{}, prefix...), c))
+		}
+	}
+	genKeys(nil)
+
+	// Use the same tree across commits with a tiny leaf cache, compare against a tree without eviction.
+	tree := New(nil, ndb, node.RootTypeState, Capacity(0, 4*(node.LeafNodeSize+16)))
+	defer tree.Close()
+	reference := New(nil, nil, node.RootTypeState, Capacity(0, 0))
+	defer reference.Close()
+	expected := make(map[string][]byte)
+
+	for version := uint64(0); version < 300; version++ {
+		for i := rng.Intn(10); i >= 0; i-- {
+			key := keys[rng.Intn(len(keys))]
+			switch rng.Intn(3) {
+			case 0:
+				value := make([]byte, 1+rng.Intn(16))
+				_, _ = rng.Read(value)
+				err := tree.Insert(ctx, key, value)
+				require.NoError(t, err, "Insert")
+				err = reference.Insert(ctx, key, value)
+				require.NoError(t, err, "Insert")
+				expected[string(key)] = value
+			case 1:
+				err := tree.Remove(ctx, key)
+				require.NoError(t, err, "Remove")
+				err = reference.Remove(ctx, key)
+				require.NoError(t, err, "Remove")
+				delete(expected, string(key))
+			default:
+				value, err := tree.Get(ctx, key)
+				require.NoError(t, err, "Get")
+				require.Equal(t, expected[string(key)], value, "Get(%q) at version %d", key, version)
+			}
+		}
+
+		_, rootHash, err := tree.Commit(ctx, testNs, version)
+		require.NoError(t, err, "Commit")
+		_, expectedRootHash, err := reference.Commit(ctx, testNs, version)
+		require.NoError(t, err, "Commit")
+		require.Equal(t, expectedRootHash, rootHash, "root hash at version %d", version)
+	}
 }
 
 func testDebugDumpLocal(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
@@ -2368,6 +2622,12 @@ func testBackend(
 		{"ValueEviction", testValueEviction},
 		{"NodeEviction", testNodeEviction},
 		{"DoubleInsertWithEviction", testDoubleInsertWithEviction},
+		{"PrefixLeafRemove", testPrefixLeafRemove},
+		{"PrefixLeafRemoveTwoChildren", testPrefixLeafRemoveTwoChildren},
+		{"PrefixLeafDirtyParent", testPrefixLeafDirtyParent},
+		{"PrefixLeafInsertCached", testPrefixLeafInsertCached},
+		{"PrefixLeafRandomEviction", testPrefixLeafRandomEviction},
+		{"PrefixLeafPromoted", testPrefixLeafPromoted},
 		{"DebugDump", testDebugDumpLocal},
 		{"OnCommitHooks", testOnCommitHooks},
 		{"CommitNoPersist", testCommitNoPersist},

@@ -203,6 +203,11 @@ impl Tree {
                     } else if n.key.bit_length() - bit_depth == cp_len {
                         // Label is a prefix of the inserted key.
                         leaf_node = ptr;
+                        // The leaf is now cached together with the new internal node, so it must
+                        // no longer be eligible for eviction on its own.
+                        self.cache
+                            .borrow_mut()
+                            .rollback_node(leaf_node.clone(), NodeKind::Leaf);
                         if key_remainder.get_bit(cp_len) {
                             left = NodePointer::null_ptr();
                             right = new_leaf;
