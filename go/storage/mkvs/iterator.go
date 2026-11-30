@@ -15,8 +15,8 @@ func (t *tree) SyncIterate(ctx context.Context, request *syncer.IterateRequest) 
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return nil, ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return nil, err
 	}
 	if !request.Tree.Root.Equal(&t.cache.syncRoot) {
 		return nil, syncer.ErrInvalidRoot
@@ -202,6 +202,10 @@ func (it *treeIterator) Seek(key node.Key) {
 	if it.err != nil {
 		return
 	}
+	if err := it.tree.checkUsable(); err != nil {
+		it.setError(err)
+		return
+	}
 
 	it.reset()
 	err := it.doNext(it.tree.cache.pendingRoot, 0, node.Key{}, key, visitBefore)
@@ -213,6 +217,10 @@ func (it *treeIterator) Seek(key node.Key) {
 
 func (it *treeIterator) Next() {
 	if it.err != nil {
+		return
+	}
+	if err := it.tree.checkUsable(); err != nil {
+		it.setError(err)
 		return
 	}
 

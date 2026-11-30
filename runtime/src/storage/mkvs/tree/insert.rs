@@ -12,6 +12,8 @@ use super::lookup::FetcherSyncGet;
 impl Tree {
     /// Insert a key/value pair into the tree.
     pub fn insert(&mut self, key: &[u8], value: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.check_usable()?;
+
         let pending_root = self.cache.borrow().get_pending_root();
         let boxed_key = key.to_vec();
         let boxed_val = value.to_vec();

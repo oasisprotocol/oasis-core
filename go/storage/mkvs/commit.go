@@ -52,8 +52,8 @@ func (t *tree) commitWithHooks(
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return nil, hash.Hash{}, ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return nil, hash.Hash{}, err
 	}
 
 	var opts commitOptions

@@ -8,4 +8,6 @@ pub enum TreeError {
     MalformedKey,
     #[error("mkvs: internal node's leaf node is not available")]
     LeafNodeMissing,
+    #[error("mkvs: tree is in an inconsistent state")]
+    Inconsistent,
 }
