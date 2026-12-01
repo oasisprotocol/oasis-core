@@ -93,21 +93,23 @@ impl<T: ImmutableMKVS> ImmutableState<'_, T> {
     // Returns all past round roots for the given runtime.
     pub fn past_round_roots(&self, id: Namespace) -> Result<BTreeMap<u64, RoundRoots>, StateError> {
         let h = Hash::digest_bytes(id.as_ref());
-        let mut it = self.mkvs.iter();
-        it.seek(&PastRootsKeyFmt((h, Default::default())).encode_partial(1));
-
         let mut result: BTreeMap<u64, RoundRoots> = BTreeMap::new();
-
-        for (round, value) in it.map_while(|(key, value)| {
-            PastRootsKeyFmt::decode(&key)
-                .filter(|PastRootsKeyFmt((ns, _))| ns == &h)
-                .map(|PastRootsKeyFmt((_, round))| (round, value))
-        }) {
-            result.insert(
-                round,
-                cbor::from_slice(&value).map_err(|err| StateError::Unavailable(anyhow!(err)))?,
-            );
-        }
+        super::scan(
+            self.mkvs,
+            &PastRootsKeyFmt((h, Default::default())).encode_partial(1),
+            |key| {
+                PastRootsKeyFmt::decode(key)
+                    .filter(|PastRootsKeyFmt((ns, _))| ns == &h)
+                    .map(|PastRootsKeyFmt((_, round))| round)
+            },
+            |round, value| {
+                result.insert(
+                    round,
+                    cbor::from_slice(value).map_err(|err| StateError::Unavailable(anyhow!(err)))?,
+                );
+                Ok(())
+            },
+        )?;
 
         Ok(result)
     }
