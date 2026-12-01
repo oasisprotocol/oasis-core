@@ -746,9 +746,42 @@ func testSyncerRemove(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
 	require.NoError(t, err, "Commit")
 	require.True(t, rootHash.IsEmpty())
 
-	require.Equal(t, 850, stats.SyncGetCount, "SyncGet count")
+	require.Equal(t, 811, stats.SyncGetCount, "SyncGet count")
 	require.Equal(t, 0, stats.SyncGetPrefixesCount, "SyncGetPrefixes count")
 	require.Equal(t, 0, stats.SyncIterateCount, "SyncIterate count")
+}
+
+func testSyncerRemoveSparse(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+	keys, values, root, tree := generatePopulatedTree(t, ndb)
+
+	// Remove every 20th key from a remote tree, comparing against a local reference tree.
+	stats := syncer.NewStatsCollector(tree)
+	remoteTree := NewWithRoot(stats, nil, root)
+	defer remoteTree.Close()
+	reference := New(nil, nil, node.RootTypeState)
+	defer reference.Close()
+
+	var removed int
+	for i := 0; i < len(keys); i++ {
+		if i%20 == 0 {
+			err := remoteTree.Remove(ctx, keys[i])
+			require.NoError(t, err, "Remove")
+			removed++
+			continue
+		}
+		err := reference.Insert(ctx, keys[i], values[i])
+		require.NoError(t, err, "Insert")
+	}
+
+	// Removals should only fetch the path to the removed key, not the siblings along the path.
+	require.Equal(t, removed, stats.SyncGetCount, "SyncGet count")
+
+	_, rootHash, err := remoteTree.Commit(ctx, testNs, root.Version+1)
+	require.NoError(t, err, "Commit")
+	_, expectedRootHash, err := reference.Commit(ctx, testNs, root.Version+1)
+	require.NoError(t, err, "Commit")
+	require.Equal(t, expectedRootHash, rootHash, "root hash")
 }
 
 func testSyncerInsert(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
@@ -2690,6 +2723,7 @@ func testBackend(
 		{"SyncerBasic", testSyncerBasic},
 		{"SyncerRootEmptyLabelNeedsDeref", testSyncerRootEmptyLabelNeedsDeref},
 		{"SyncerRemove", testSyncerRemove},
+		{"SyncerRemoveSparse", testSyncerRemoveSparse},
 		{"SyncerInsert", testSyncerInsert},
 		{"SyncerNilNodes", testSyncerNilNodes},
 		{"SyncerPrefetchPrefixes", testSyncerPrefetchPrefixes},
