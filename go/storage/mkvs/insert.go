@@ -23,6 +23,7 @@ func (t *tree) Insert(ctx context.Context, key, value []byte) error {
 
 	// Remember where the path from root to target node ends (will end).
 	t.cache.markPosition()
+	defer t.cache.unpinNodes()
 
 	var result insertResult
 	result, err := t.doInsert(ctx, t.cache.pendingRoot, 0, key, value)
@@ -90,6 +91,9 @@ func (t *tree) doInsert( // nolint: gocyclo
 		}
 		return result, nil
 	case *node.InternalNode:
+		// Keep the node resident while it is being updated.
+		t.cache.pinNode(ptr)
+
 		cpLength, err := n.Label.CommonPrefixLen(n.LabelBitLength, keyRemainder, keyBitLength-bitDepth)
 		if err != nil {
 			return insertResult{}, err

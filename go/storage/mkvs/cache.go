@@ -51,6 +51,15 @@ type cache struct {
 	lruInternalPos *list.Element
 	lruLeaf        *list.List
 	lruLeafPos     *list.Element
+
+	// pinned are the internal nodes that must not be evicted until unpinNodes is called.
+	pinned []*node.Pointer
+}
+
+// pinnedNode is the value of the LRU list element of a pinned internal node, so that eviction can
+// recognize pinned nodes without searching for them.
+type pinnedNode struct {
+	ptr *node.Pointer
 }
 
 // MaxPrefetchDepth is the maximum depth of the prefeteched tree.
@@ -81,6 +90,7 @@ func (c *cache) close() {
 	c.lruInternalPos = nil
 	c.lruLeaf = nil
 	c.lruLeafPos = nil
+	c.pinned = nil
 
 	// Reset sync root.
 	c.syncRoot = node.Root{}
@@ -157,6 +167,43 @@ func (c *cache) useNode(ptr *node.Pointer) {
 func (c *cache) markPosition() {
 	c.lruInternalPos = c.lruInternal.Front()
 	c.lruLeafPos = c.lruLeaf.Front()
+}
+
+// pinNode makes the internal node ineligible for eviction until unpinNodes is called.
+//
+// Nodes that are being updated in place, i.e., the internal nodes on the path of an insertion or
+// removal, must be pinned before dereferencing any of their children. Otherwise fetching a child
+// could evict them, which would detach them from the tree and lose the update. Until the nodes are
+// unpinned, the cache may exceed its capacity by up to the number of internal nodes fetched or used
+// during the update.
+func (c *cache) pinNode(ptr *node.Pointer) {
+	if ptr.LRU == nil {
+		// Node is not eligible for eviction.
+		return
+	}
+	ptr.LRU.Value = pinnedNode{ptr}
+	c.pinned = append(c.pinned, ptr)
+}
+
+// unpinNodes makes all pinned nodes eligible for eviction again and evicts internal nodes in case
+// the cache exceeds its capacity.
+func (c *cache) unpinNodes() {
+	if len(c.pinned) == 0 {
+		return
+	}
+	for _, ptr := range c.pinned {
+		// Nodes that have been removed from the cache in the meantime are no longer in the list.
+		if ptr.LRU != nil {
+			ptr.LRU.Value = ptr
+		}
+	}
+	// Clear the entries so that the slice does not keep the nodes alive.
+	clear(c.pinned)
+	c.pinned = c.pinned[:0]
+
+	if c.nodeCapacity > 0 {
+		_ = c.tryEvictInternal(0, nil)
+	}
 }
 
 func (c *cache) tryCommitNode(ptr, lockedPtr *node.Pointer) error {
@@ -309,7 +356,16 @@ func (c *cache) tryEvictLeaf(targetCapacity uint64, lockedPtr *node.Pointer) err
 func (c *cache) tryEvictInternal(targetCapacity uint64, lockedPtr *node.Pointer) error {
 	for c.lruInternal.Len() > 0 && c.internalNodeCount+targetCapacity > c.nodeCapacity {
 		elem := c.lruInternal.Back()
-		n := elem.Value.(*node.Pointer)
+		n, ok := elem.Value.(*node.Pointer)
+		if !ok {
+			// The least recently used node is pinned. Nodes fetched or used during an update are
+			// placed in front of the nodes from before the update (apart from the most recently
+			// used one), so the remaining nodes are part of the current update. Searching them for
+			// nodes that can be evicted would take time proportional to the number of pinned nodes
+			// on every fetch, so stop instead. The cache is brought back to capacity once the nodes
+			// are unpinned.
+			break
+		}
 		if !n.Clean {
 			panic(fmt.Errorf("mkvs: tried to evict dirty node %v", n))
 		}
