@@ -1040,6 +1040,10 @@ fn test_prefix_leaf_missing_below_root() {
         "subtree should remain linked"
     );
 
+    // Committing must fail as the internal node cannot be committed without its leaf node.
+    let err = Tree::commit(&mut tree, Default::default(), 0).expect_err("commit should fail");
+    assert!(is_tree_error(&err, TreeError::LeafNodeMissing), "{:?}", err);
+
     // Once the leaf node is available again, nothing must have been lost.
     leaf_ptr.borrow_mut().node = leaf;
     tree.remove(b"foo/a").expect("remove");
@@ -1049,6 +1053,15 @@ fn test_prefix_leaf_missing_below_root() {
         prefix_leaf_test_root(["foo", "foo/b", "foo0", "zzz"]),
         "root hash"
     );
+    for key in ["foo", "foo/b", "foo0", "zzz"] {
+        let value = tree.get(key.as_bytes()).expect("get");
+        assert_eq!(
+            value.as_deref(),
+            Some(PREFIX_LEAF_TEST_VALUE),
+            "get({:?})",
+            key
+        );
+    }
 }
 
 #[test]
