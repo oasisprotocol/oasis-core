@@ -26,6 +26,7 @@ func (t *tree) RemoveExisting(ctx context.Context, key []byte) ([]byte, error) {
 
 	// Remember where the path from root to target node ends (will end).
 	t.cache.markPosition()
+	defer t.cache.unpinNodes()
 
 	newRoot, changed, existing, err := t.doRemove(ctx, t.cache.pendingRoot, 0, key)
 	if err != nil {
@@ -111,6 +112,9 @@ func (t *tree) doRemove(
 		// Remove from nil node.
 		return nil, false, nil, nil
 	case *node.InternalNode:
+		// Keep the node resident while it is being updated.
+		t.cache.pinNode(ptr)
+
 		// Remove from internal node and recursively collapse the branch, if
 		// needed.
 		bitLength := bitDepth + n.LabelBitLength
