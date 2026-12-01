@@ -4,7 +4,7 @@ use crate::{
     common::{crypto::hash::Hash, namespace::Namespace},
     storage::mkvs::{
         cache::{Cache, CacheItem, LRUCache, UpdateList},
-        tree::{Node, NodeBox, NodeKind, NodePtrRef, Root, Tree},
+        tree::{Node, NodeBox, NodeKind, NodePtrRef, Root, Tree, TreeError},
     },
 };
 
@@ -44,6 +44,10 @@ fn commit_ptr<C: Cache>(
     update_list: &mut UpdateList<C>,
     embedded: bool,
 ) -> Result<Hash> {
+    if embedded && ptr.borrow().node.is_none() && !ptr.borrow().is_null() {
+        // The leaf node is always stored together with its internal node.
+        return Err(TreeError::LeafNodeMissing.into());
+    }
     if ptr.borrow().clean {
         let is_leaf = matches!(classify_noderef!(? ptr.borrow().node), NodeKind::Leaf);
         if is_leaf && !embedded && ptr.borrow().get_cache_extra().is_none() {
