@@ -1,4 +1,5 @@
 use anyhow::anyhow;
+use num_traits::ToPrimitive;
 
 use crate::{
     common::namespace::Namespace,
@@ -89,8 +90,6 @@ pub fn verify_time(runtime_header: &Header, consensus_block: &LightBlockMeta) ->
 }
 
 /// Verifies that the runtime header is consistent with consensus state.
-///
-/// Assumes the namespace in the runtime header has already been verified via `verify_namespace`.
 pub fn verify_runtime_header(state: &ConsensusState, runtime_header: &Header) -> Result<(), Error> {
     let roothash_state = RoothashState::new(&state);
     let runtime_state = roothash_state
@@ -98,6 +97,19 @@ pub fn verify_runtime_header(state: &ConsensusState, runtime_header: &Header) ->
         .map_err(|err| {
             Error::VerificationFailed(anyhow!("failed to retrieve runtime state: {}", err))
         })?;
+
+    if runtime_state
+        .last_block_height
+        .checked_add(1)
+        .and_then(|v| v.to_u64())
+        != Some(state.height())
+    {
+        return Err(Error::VerificationFailed(anyhow!(
+            "runtime header height mismatch (last block height: {} state height: {})",
+            runtime_state.last_block_height,
+            state.height(),
+        )));
+    }
 
     if *runtime_header != runtime_state.last_block.header {
         return Err(Error::VerificationFailed(anyhow!(
