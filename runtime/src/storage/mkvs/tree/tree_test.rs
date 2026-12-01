@@ -564,9 +564,70 @@ fn test_syncer_remove() {
         .as_any()
         .downcast_ref::<StatsCollector>()
         .expect("stats");
-    assert_eq!(850, stats.sync_get_count, "sync_get count");
+    assert_eq!(811, stats.sync_get_count, "sync_get count");
     assert_eq!(0, stats.sync_get_prefixes_count, "sync_get_prefixes count");
     assert_eq!(0, stats.sync_iterate_count, "sync_iterate count");
+}
+
+#[test]
+fn test_syncer_remove_sparse() {
+    let server = ProtocolServer::new(None);
+
+    let mut tree = OverlayTree::new(
+        Tree::builder()
+            .with_capacity(0, 0)
+            .with_root_type(RootType::State)
+            .build(Box::new(NoopReadSyncer)),
+    );
+    let (keys, values) = generate_key_value_pairs();
+    for i in 0..keys.len() {
+        tree.insert(keys[i].as_slice(), values[i].as_slice())
+            .expect("insert");
+    }
+    let (write_log, hash) = tree.commit_both(Default::default(), 0).expect("commit");
+    server.apply(&write_log, hash, Default::default(), 0);
+
+    // Remove every 20th key from a remote tree, comparing against a local reference tree.
+    let stats = StatsCollector::new(server.read_sync());
+    let mut remote_tree = Tree::builder()
+        .with_capacity(0, 0)
+        .with_root(Root {
+            root_type: RootType::State,
+            hash,
+            ..Default::default()
+        })
+        .build(Box::new(stats));
+    let mut reference = Tree::builder()
+        .with_capacity(0, 0)
+        .with_root_type(RootType::State)
+        .build(Box::new(NoopReadSyncer));
+
+    let mut removed = 0;
+    for i in 0..keys.len() {
+        if i % 20 == 0 {
+            remote_tree.remove(keys[i].as_slice()).expect("remove");
+            removed += 1;
+        } else {
+            reference
+                .insert(keys[i].as_slice(), values[i].as_slice())
+                .expect("insert");
+        }
+    }
+
+    // Removals should only fetch the path to the removed key, not the siblings along the path.
+    {
+        let cache = remote_tree.cache.borrow();
+        let stats = cache
+            .get_read_syncer()
+            .as_any()
+            .downcast_ref::<StatsCollector>()
+            .expect("stats");
+        assert_eq!(removed, stats.sync_get_count, "sync_get count");
+    }
+
+    let root = Tree::commit(&mut remote_tree, Default::default(), 0).expect("commit");
+    let expected_root = Tree::commit(&mut reference, Default::default(), 0).expect("commit");
+    assert_eq!(expected_root, root, "root hash");
 }
 
 #[test]
