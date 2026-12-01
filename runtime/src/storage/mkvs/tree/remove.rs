@@ -189,6 +189,10 @@ impl Tree {
                                         inode.clean = false;
                                         node_ptr.borrow_mut().clean = false;
                                     }
+                                    // No longer eligible for eviction as it is dirty.
+                                    self.cache
+                                        .borrow_mut()
+                                        .rollback_node(node_ptr.clone(), NodeKind::Internal);
                                 }
                             }
 
