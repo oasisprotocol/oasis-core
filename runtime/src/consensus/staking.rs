@@ -49,12 +49,16 @@ pub enum ThresholdKind {
     KindNodeValidator = 1,
     /// Compute node staking threshold.
     KindNodeCompute = 2,
+    /// Observer node staking threshold.
+    KindNodeObserver = 3,
     /// Keymanager node staking threshold.
     KindNodeKeyManager = 4,
     /// Compute runtime staking threshold.
     KindRuntimeCompute = 5,
     /// Keymanager runtime staking threshold.
     KindRuntimeKeyManager = 6,
+    /// Keymanager CHURP staking threshold.
+    KindKeyManagerChurp = 7,
 }
 
 /// Entry in the staking ledger.
