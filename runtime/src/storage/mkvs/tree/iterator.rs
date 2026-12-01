@@ -166,10 +166,17 @@ impl<'tree> TreeIterator<'tree> {
                     let bit_length = bit_depth + n.label_bit_length;
                     let new_path = path.merge(bit_depth, &n.label, n.label_bit_length);
 
-                    // Check if the key is longer than the current path but lexicographically smaller. In this
-                    // case everything in this subtree will be larger so we need to take the first value.
-                    let take_first =
-                        bit_length > 0 && key.bit_length() >= bit_length && key < new_path;
+                    // Check if the key diverges from the current path. In this case all keys in this
+                    // subtree are either smaller than the key, so the subtree can be skipped, or
+                    // larger than the key, so we need to take the first value.
+                    let mut take_first = false;
+                    let cp_len = key.common_prefix_len(key.bit_length(), &new_path, bit_length);
+                    if cp_len < key.bit_length().min(bit_length) {
+                        if key.get_bit(cp_len) {
+                            return Ok(());
+                        }
+                        take_first = true;
+                    }
 
                     // Does lookup key end here? Look into LeafNode.
                     if (state == VisitState::Before
@@ -362,10 +369,13 @@ pub(super) mod test {
     use rustc_hex::FromHex;
 
     use super::{super::tree_test::generate_key_value_pairs_ex, *};
-    use crate::storage::mkvs::{
-        interop::{Driver, ProtocolServer},
-        sync::{NoopReadSyncer, StatsCollector},
-        Iterator, OverlayTree, RootType,
+    use crate::{
+        common::crypto::hash::Hash,
+        storage::mkvs::{
+            interop::{Driver, ProtocolServer},
+            sync::{NoopReadSyncer, StatsCollector},
+            Iterator, OverlayTree, RootType,
+        },
     };
 
     #[test]
@@ -604,6 +614,110 @@ pub(super) mod test {
         // We require multiple fetches as we can only store a limited amount of
         // results per fetch due to the cache being too small.
         assert_eq!(2, stats.sync_iterate_count, "sync_iterate_count");
+    }
+
+    #[test]
+    fn test_iterator_seek_skips_subtrees() {
+        let server = ProtocolServer::new(None);
+
+        let mut tree = OverlayTree::new(
+            Tree::builder()
+                .with_capacity(0, 0)
+                .with_root_type(RootType::State)
+                .build(Box::new(NoopReadSyncer)),
+        );
+
+        // Many keys under prefix 0x40 and a few keys under prefix 0x60.
+        for i in 0u64..1000 {
+            let mut key = vec![0x40];
+            key.extend_from_slice(Hash::digest_bytes(&i.to_be_bytes()).as_ref());
+            tree.insert(&key, b"value").unwrap();
+        }
+        tree.insert(&[0x60, 0x01], b"value").unwrap();
+        tree.insert(&[0x60, 0x02], b"value").unwrap();
+
+        let (write_log, hash) = tree.commit_both(Default::default(), 0).expect("commit");
+        server.apply(&write_log, hash, Default::default(), 0);
+
+        // Seeking to keys that sort after all keys under prefix 0x40 must not visit that subtree.
+        let mut long_seek = vec![0x40];
+        long_seek.extend_from_slice(&[0xff; 33]);
+        for seek in [vec![0x41], vec![0x5f], long_seek] {
+            let stats = StatsCollector::new(server.read_sync());
+            let remote_tree = Tree::builder()
+                .with_capacity(0, 0)
+                .with_root(Root {
+                    root_type: RootType::State,
+                    hash,
+                    ..Default::default()
+                })
+                .build(Box::new(stats));
+
+            let mut it = remote_tree.iter();
+            it.seek(&seek);
+            assert!(it.error().is_none(), "seek should not error");
+            assert_eq!(
+                Some(vec![0x60, 0x01]),
+                it.get_key().clone(),
+                "iterator should be at the next key"
+            );
+            drop(it);
+
+            // Only the nodes along the path should have been fetched.
+            let cache = remote_tree.cache.borrow();
+            assert!(
+                cache.stats().internal_node_count < 50,
+                "seek should not fetch the skipped subtree ({} internal nodes)",
+                cache.stats().internal_node_count
+            );
+            let stats = cache
+                .get_read_syncer()
+                .as_any()
+                .downcast_ref::<StatsCollector>()
+                .expect("stats");
+            assert_eq!(1, stats.sync_iterate_count, "sync_iterate_count");
+        }
+    }
+
+    #[test]
+    fn test_iterator_seek_random() {
+        // Simple deterministic xorshift PRNG.
+        let mut state: u64 = 0x9e3779b97f4a7c15;
+        let mut next_rand = |n: usize| -> usize {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        // Use short keys over a small alphabet so that many keys share prefixes or are prefixes of
+        // other keys.
+        let mut random_key = || -> Vec<u8> {
+            (0..next_rand(4))
+                .map(|_| [0x00, 0x0f, 0x80, 0xf0, 0xff][next_rand(5)])
+                .collect()
+        };
+
+        let mut tree = Tree::builder()
+            .with_capacity(0, 0)
+            .with_root_type(RootType::State)
+            .build(Box::new(NoopReadSyncer));
+        let mut keys = std::collections::BTreeSet::new();
+        for _ in 0..300 {
+            let key = random_key();
+            tree.insert(&key, b"value").unwrap();
+            keys.insert(key);
+        }
+
+        for _ in 0..500 {
+            let seek = random_key();
+            let expected: Vec<Vec<u8>> = keys.range(seek.clone()..).cloned().collect();
+
+            let mut it = tree.iter();
+            it.seek(&seek);
+            let actual: Vec<Vec<u8>> = it.by_ref().map(|(key, _)| key).collect();
+            assert!(it.error().is_none(), "iterator should not error");
+            assert_eq!(expected, actual, "keys after seek {:?}", seek);
+        }
     }
 
     pub(in super::super) fn test_iterator_with<I: mkvs::Iterator>(

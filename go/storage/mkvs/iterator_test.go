@@ -1,8 +1,13 @@
 package mkvs
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
+	"math/rand"
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -224,6 +229,105 @@ func TestIteratorEviction(t *testing.T) {
 type testCase struct {
 	seek node.Key
 	pos  int
+}
+
+func TestIteratorSeekSkipsSubtrees(t *testing.T) {
+	ctx := context.Background()
+	tree := New(nil, nil, node.RootTypeState)
+	defer tree.Close()
+
+	// Many keys under prefix 0x40 and a few keys under prefix 0x60.
+	for i := 0; i < 1000; i++ {
+		var buf [8]byte
+		binary.BigEndian.PutUint64(buf[:], uint64(i))
+		h := sha256.Sum256(buf[:])
+		err := tree.Insert(ctx, append([]byte{0x40}, h[:]...), []byte("value"))
+		require.NoError(t, err, "Insert")
+	}
+	for _, key := range [][]byte{{0x60, 0x01}, {0x60, 0x02}} {
+		err := tree.Insert(ctx, key, []byte("value"))
+		require.NoError(t, err, "Insert")
+	}
+	_, rootHash, err := tree.Commit(ctx, testNs, 0)
+	require.NoError(t, err, "Commit")
+	root := node.Root{Namespace: testNs, Version: 0, Type: node.RootTypeState, Hash: rootHash}
+
+	// Seeking to keys that sort after all keys under prefix 0x40 must not visit that subtree.
+	for _, seek := range [][]byte{
+		{0x41},
+		{0x5f},
+		append([]byte{0x40}, bytes.Repeat([]byte{0xff}, 33)...),
+	} {
+		rsp, err := tree.SyncIterate(ctx, &syncer.IterateRequest{
+			Tree:     syncer.TreeID{Root: root, Position: rootHash},
+			Key:      seek,
+			Prefetch: 1,
+		})
+		require.NoError(t, err, "SyncIterate")
+		require.Less(t, len(rsp.Proof.Entries), 50, "proof for seek %X should be small", seek)
+
+		stats := syncer.NewStatsCollector(tree)
+		remoteTree := NewWithRoot(stats, nil, root)
+		it := remoteTree.NewIterator(ctx)
+		it.Seek(seek)
+		require.NoError(t, it.Err(), "Seek")
+		require.True(t, it.Valid(), "iterator should be valid")
+		require.EqualValues(t, []byte{0x60, 0x01}, it.Key(), "iterator should be at the next key")
+		require.EqualValues(t, 1, stats.SyncIterateCount, "SyncIterateCount")
+		it.Close()
+		remoteTree.Close()
+	}
+}
+
+func TestIteratorSeekRandom(t *testing.T) {
+	ctx := context.Background()
+	rng := rand.New(rand.NewSource(1))
+
+	// Use short keys over a small alphabet so that many keys share prefixes or are prefixes of
+	// other keys.
+	randomKey := func() []byte {
+		key := make([]byte, rng.Intn(4))
+		for i := range key {
+			key[i] = []byte{0x00, 0x0f, 0x80, 0xf0, 0xff}[rng.Intn(5)]
+		}
+		return key
+	}
+
+	tree := New(nil, nil, node.RootTypeState)
+	defer tree.Close()
+	keySet := make(map[string]struct{})
+	for i := 0; i < 300; i++ {
+		key := randomKey()
+		keySet[string(key)] = struct{}{}
+		err := tree.Insert(ctx, key, []byte("value"))
+		require.NoError(t, err, "Insert")
+	}
+	keys := make([]string, 0, len(keySet))
+	for key := range keySet {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	_, rootHash, err := tree.Commit(ctx, testNs, 0)
+	require.NoError(t, err, "Commit")
+	remoteTree := NewWithRoot(tree, nil, node.Root{Namespace: testNs, Version: 0, Type: node.RootTypeState, Hash: rootHash})
+	defer remoteTree.Close()
+
+	for _, tr := range []Tree{tree, remoteTree} {
+		for i := 0; i < 500; i++ {
+			seek := randomKey()
+			it := tr.NewIterator(ctx)
+			it.Seek(seek)
+			for idx := sort.SearchStrings(keys, string(seek)); idx < len(keys); idx++ {
+				require.True(t, it.Valid(), "iterator should be valid after seek %X", seek)
+				require.Equal(t, keys[idx], string(it.Key()), "key after seek %X", seek)
+				it.Next()
+			}
+			require.False(t, it.Valid(), "iterator should be exhausted after seek %X", seek)
+			require.NoError(t, it.Err(), "iterator after seek %X", seek)
+			it.Close()
+		}
+	}
 }
 
 func testIterator(t *testing.T, items writelog.WriteLog, it Iterator, tests []testCase) {
