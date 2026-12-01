@@ -262,6 +262,10 @@ func (it *treeIterator) Next() {
 }
 
 func (it *treeIterator) doNext(ptr *node.Pointer, bitDepth node.Depth, path, key node.Key, state visitState) error { // nolint: gocyclo
+	if err := it.ctx.Err(); err != nil {
+		return err
+	}
+
 	// Dereference the node, possibly making a remote request.
 	nd, err := it.tree.cache.derefNodePtr(it.ctx, ptr, it.tree.newFetcherSyncIterate(key, it.prefetch))
 	if err != nil {
@@ -303,14 +307,25 @@ func (it *treeIterator) doNext(ptr *node.Pointer, bitDepth node.Depth, path, key
 			return k.AppendBit(newBitDepth, true)
 		}
 
-		// Check if the key is longer than the current path but lexicographically smaller. In this
-		// case everything in this subtree will be larger so we need to take the first value.
 		keyBitLength, err := key.BitLength()
 		if err != nil {
 			return err
 		}
 
-		takeFirst := newBitDepth > 0 && keyBitLength >= newBitDepth && key.Compare(newPath) < 0
+		// Check if the key diverges from the current path. In this case all keys in this subtree are
+		// either smaller than the key, so the subtree can be skipped, or larger than the key, so we
+		// need to take the first value.
+		var takeFirst bool
+		cpLength, err := key.CommonPrefixLen(keyBitLength, newPath, newBitDepth)
+		if err != nil {
+			return err
+		}
+		if cpLength < min(keyBitLength, newBitDepth) {
+			if key.MustGetBit(cpLength) {
+				return nil
+			}
+			takeFirst = true
+		}
 		keyNotLonger := keyBitLength <= newBitDepth
 
 		switch state {
