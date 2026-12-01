@@ -220,6 +220,7 @@ impl LRUCache {
             NodeKind::Internal => {
                 let evicted = self.lru_internal.evict_for_val(ptr.clone(), locked_ptr)?;
                 for node in evicted {
+                    assert!(node.borrow().clean, "mkvs: tried to evict dirty node");
                     self.try_remove_node(node.clone(), locked_ptr)?;
                 }
                 self.lru_internal.add(ptr);
@@ -227,6 +228,7 @@ impl LRUCache {
             NodeKind::Leaf => {
                 let evicted = self.lru_leaf.evict_for_val(ptr.clone(), locked_ptr)?;
                 for node in evicted {
+                    assert!(node.borrow().clean, "mkvs: tried to evict dirty node");
                     self.try_remove_node(node.clone(), locked_ptr)?;
                 }
                 self.lru_leaf.add(ptr);
