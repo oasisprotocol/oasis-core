@@ -580,7 +580,6 @@ pub struct RuntimeStakingParameters {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
 pub struct EntityWhitelistRuntimeAdmissionPolicy {
     /// Entity whitelist configuration for each whitelisted entity.
-    #[cbor(optional)]
     pub entities: BTreeMap<signature::PublicKey, EntityWhitelistConfig>,
 }
 
