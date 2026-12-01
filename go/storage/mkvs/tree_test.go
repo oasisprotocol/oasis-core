@@ -1140,12 +1140,16 @@ func TestRemoveFailureAfterModification(t *testing.T) {
 	require.ErrorIs(t, err, ErrInconsistent, "Remove")
 	_, _, err = tree.Commit(ctx, testNs, 1)
 	require.ErrorIs(t, err, ErrInconsistent, "Commit")
+	err = tree.ApplyWriteLog(ctx, writelog.NewStaticIterator(nil))
+	require.ErrorIs(t, err, ErrInconsistent, "ApplyWriteLog")
 
-	it := tree.NewIterator(ctx)
+	it := tree.NewIterator(ctx, WithProofBuilder(syncer.NewProofBuilderV0(tree.cache.syncRoot.Hash, tree.cache.syncRoot.Hash)))
 	defer it.Close()
 	it.Rewind()
 	require.False(t, it.Valid(), "iterator should be invalid")
 	require.ErrorIs(t, it.Err(), ErrInconsistent, "iterator")
+	_, err = it.GetProof()
+	require.ErrorIs(t, err, ErrInconsistent, "GetProof")
 }
 
 func testPrefixLeafPromoted(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {

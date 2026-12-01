@@ -104,6 +104,8 @@ type Iterator interface {
 	Value() []byte
 	// GetProof builds a proof for all items iterated over by the iterator.
 	//
+	// In case iteration failed, the iteration error is returned instead.
+	//
 	// You must initialize the iterator with a WithProof option, otherwise
 	// calling this method will panic.
 	GetProof() (*syncer.Proof, error)
@@ -371,6 +373,10 @@ func (it *treeIterator) Value() []byte {
 func (it *treeIterator) GetProof() (*syncer.Proof, error) {
 	if it.proofBuilder == nil {
 		panic("iterator: called GetProof on an iterator without WithProof option")
+	}
+	if it.err != nil {
+		// The proof would not cover all items that should have been iterated over.
+		return nil, it.err
 	}
 	return it.proofBuilder.Build(it.ctx)
 }

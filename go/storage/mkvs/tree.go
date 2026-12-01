@@ -108,6 +108,14 @@ func (t *tree) NewIterator(ctx context.Context, options ...IteratorOption) Itera
 
 // Implements Tree.
 func (t *tree) ApplyWriteLog(ctx context.Context, wl writelog.Iterator) error {
+	// Check usability upfront as otherwise applying an empty write log would succeed.
+	t.cache.Lock()
+	err := t.checkUsable()
+	t.cache.Unlock()
+	if err != nil {
+		return err
+	}
+
 	for {
 		// Fetch next entry from write log iterator.
 		more, err := wl.Next()
