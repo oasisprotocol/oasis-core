@@ -1116,6 +1116,38 @@ fn test_remove_failure_after_modification() {
 }
 
 #[test]
+fn test_collapse_dirty_child_not_evicted() {
+    let server = ProtocolServer::new(None);
+    let mut tree = PrefixLeafTestTree::new(&server, 0);
+    let mut keys = vec!["a".to_string(), "b1".to_string(), "b2".to_string()];
+    keys.extend((0..64).map(|i| format!("z{:02}", i)));
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    tree.insert(&keys);
+    tree.commit();
+
+    // Use a tree with a small internal node cache.
+    let mut tree = PrefixLeafTestTree {
+        tree: Tree::builder()
+            .with_capacity(16, 0)
+            .with_root(Root {
+                root_type: RootType::State,
+                hash: tree.root,
+                ..Default::default()
+            })
+            .build(server.read_sync()),
+        ..tree
+    };
+
+    // Removing "a" collapses its parent so that the internal node above "b1" and "b2" becomes dirty.
+    // Cache pressure must not evict it.
+    tree.get(&["a", "b1"]);
+    tree.remove("a");
+    tree.get(&keys[3..]);
+    tree.get(&["b1", "b2"]);
+    tree.commit();
+}
+
+#[test]
 fn test_prefix_leaf_promoted() {
     let mut tree = prefix_leaf_test_local_tree(&["foo", "foo/a", "zzz"]);
 
