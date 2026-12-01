@@ -1216,6 +1216,62 @@ func testPrefixLeafPromoted(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
 }
 
 func testPrefixLeafRandomEviction(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	// Use a tiny leaf cache.
+	testRandomEviction(t, ndb, 0, 4*(node.LeafNodeSize+16))
+}
+
+func testNodeRandomEviction(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	// Use a tiny internal node cache so that fetching nodes during an update needs to evict the
+	// internal nodes on the path of the update, which must be kept resident instead.
+	testRandomEviction(t, ndb, 4, 4*(node.LeafNodeSize+16))
+}
+
+func testNodeEvictionDeepPath(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+
+	// Keys whose first set bit is at a different position form a path of internal nodes that is
+	// much longer than the internal node cache, so all cached internal nodes become pinned while
+	// updating the deepest keys.
+	const depth, nodeCapacity = 1024, 16
+	keys := make([][]byte, depth)
+	for i := range keys {
+		keys[i] = make([]byte, i/8+1)
+		keys[i][i/8] = 0x80 >> (i % 8)
+	}
+
+	tree := New(nil, ndb, node.RootTypeState, Capacity(nodeCapacity, 0)).(*tree)
+	defer tree.Close()
+	reference := New(nil, nil, node.RootTypeState, Capacity(0, 0))
+	defer reference.Close()
+	for _, key := range keys {
+		err := tree.Insert(ctx, key, []byte("value"))
+		require.NoError(t, err, "Insert")
+		err = reference.Insert(ctx, key, []byte("value"))
+		require.NoError(t, err, "Insert")
+	}
+	_, _, err := tree.Commit(ctx, testNs, 0)
+	require.NoError(t, err, "Commit")
+	_, _, err = reference.Commit(ctx, testNs, 0)
+	require.NoError(t, err, "Commit")
+	require.LessOrEqual(t, tree.cache.internalNodeCount, uint64(nodeCapacity), "Cache.InternalNodeCount")
+
+	for _, tr := range []Tree{tree, reference} {
+		err = tr.Insert(ctx, keys[depth-1], []byte("updated"))
+		require.NoError(t, err, "Insert")
+		err = tr.Remove(ctx, keys[depth-2])
+		require.NoError(t, err, "Remove")
+	}
+	require.Empty(t, tree.cache.pinned, "Cache.Pinned")
+	require.LessOrEqual(t, tree.cache.internalNodeCount, uint64(nodeCapacity), "Cache.InternalNodeCount")
+
+	_, rootHash, err := tree.Commit(ctx, testNs, 1)
+	require.NoError(t, err, "Commit")
+	_, expectedRootHash, err := reference.Commit(ctx, testNs, 1)
+	require.NoError(t, err, "Commit")
+	require.Equal(t, expectedRootHash, rootHash, "root hash")
+}
+
+func testRandomEviction(t *testing.T, ndb db.NodeDB, nodeCapacity, valueCapacity uint64) {
 	ctx := context.Background()
 	rng := rand.New(rand.NewSource(1))
 
@@ -1235,8 +1291,9 @@ func testPrefixLeafRandomEviction(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) 
 	}
 	genKeys(nil)
 
-	// Use the same tree across commits with a tiny leaf cache, compare against a tree without eviction.
-	tree := New(nil, ndb, node.RootTypeState, Capacity(0, 4*(node.LeafNodeSize+16)))
+	// Use the same tree across commits with the given cache capacity, compare against a tree without
+	// eviction.
+	tree := New(nil, ndb, node.RootTypeState, Capacity(nodeCapacity, valueCapacity)).(*tree)
 	defer tree.Close()
 	reference := New(nil, nil, node.RootTypeState, Capacity(0, 0))
 	defer reference.Close()
@@ -1265,6 +1322,11 @@ func testPrefixLeafRandomEviction(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) 
 				require.NoError(t, err, "Get")
 				require.Equal(t, expected[string(key)], value, "Get(%q) at version %d", key, version)
 			}
+
+			require.Empty(t, tree.cache.pinned, "Cache.Pinned")
+			if nodeCapacity > 0 {
+				require.LessOrEqual(t, tree.cache.internalNodeCount, nodeCapacity, "Cache.InternalNodeCount")
+			}
 		}
 
 		_, rootHash, err := tree.Commit(ctx, testNs, version)
@@ -1272,6 +1334,20 @@ func testPrefixLeafRandomEviction(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) 
 		_, expectedRootHash, err := reference.Commit(ctx, testNs, version)
 		require.NoError(t, err, "Commit")
 		require.Equal(t, expectedRootHash, rootHash, "root hash at version %d", version)
+
+		// The committed root must contain exactly the expected entries.
+		root := node.Root{Namespace: testNs, Version: version, Type: node.RootTypeState, Hash: rootHash}
+		committed := NewWithRoot(nil, ndb, root)
+		it := committed.NewIterator(ctx)
+		var count int
+		for it.Rewind(); it.Valid(); it.Next() {
+			require.Equal(t, expected[string(it.Key())], it.Value(), "committed value of %q at version %d", it.Key(), version)
+			count++
+		}
+		require.NoError(t, it.Err(), "iterator")
+		require.Equal(t, len(expected), count, "committed entry count at version %d", version)
+		it.Close()
+		committed.Close()
 	}
 }
 
@@ -2737,6 +2813,8 @@ func testBackend(
 		{"PrefixLeafRandomEviction", testPrefixLeafRandomEviction},
 		{"PrefixLeafMissingBelowRoot", testPrefixLeafMissingBelowRoot},
 		{"PrefixLeafPromoted", testPrefixLeafPromoted},
+		{"NodeRandomEviction", testNodeRandomEviction},
+		{"NodeEvictionDeepPath", testNodeEvictionDeepPath},
 		{"DebugDump", testDebugDumpLocal},
 		{"OnCommitHooks", testOnCommitHooks},
 		{"CommitNoPersist", testCommitNoPersist},
