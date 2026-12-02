@@ -141,7 +141,9 @@ func TestMessagesGasEstimation(t *testing.T) {
 	// Initialize consensus state.
 	consensusState := consensusState.NewMutableState(ctx.State())
 	err = consensusState.SetConsensusParameters(ctx, &genesis.Parameters{
-		FeatureVersion: &version.Version{Major: 100},
+		FeatureVersion: &version.Version{
+			Major: math.MaxUint16,
+		},
 	})
 	require.NoError(err, "SetConsensusParameters")
 
@@ -260,6 +262,15 @@ func TestEvidence(t *testing.T) {
 	nonExistingSigner, err := memorySigner.NewSigner(rand.Reader)
 	require.NoError(err, "NewSigner")
 	entitySigner := memorySigner.NewTestSigner("consensus/cometbft/apps/roothash: entity signer")
+
+	// Initialize consensus state.
+	consensusState := consensusState.NewMutableState(ctx.State())
+	err = consensusState.SetConsensusParameters(ctx, &genesis.Parameters{
+		FeatureVersion: &version.Version{
+			Major: math.MaxUint16,
+		},
+	})
+	require.NoError(err, "SetConsensusParameters")
 
 	// Initialize staking state.
 	stakingState := stakingState.NewMutableState(ctx.State())

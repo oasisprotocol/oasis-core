@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -67,7 +68,9 @@ func TestRegisterNode(t *testing.T) {
 
 	// Set consensus parameters.
 	err = consensusState.SetConsensusParameters(ctx, &genesis.Parameters{
-		FeatureVersion: &version.Version{Major: 100},
+		FeatureVersion: &version.Version{
+			Major: math.MaxUint16,
+		},
 	})
 	require.NoError(err, "consensus.SetConsensusParameters")
 
@@ -734,7 +737,9 @@ func TestRegisterRuntime(t *testing.T) {
 
 	// Set consensus parameters.
 	err = consensusState.SetConsensusParameters(ctx, &genesis.Parameters{
-		FeatureVersion: &version.Version{Major: 100},
+		FeatureVersion: &version.Version{
+			Major: math.MaxUint16,
+		},
 	})
 	require.NoError(err, "consensus.SetConsensusParameters")
 
