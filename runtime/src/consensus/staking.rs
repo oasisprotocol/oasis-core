@@ -49,12 +49,16 @@ pub enum ThresholdKind {
     KindNodeValidator = 1,
     /// Compute node staking threshold.
     KindNodeCompute = 2,
+    /// Observer node staking threshold.
+    KindNodeObserver = 3,
     /// Keymanager node staking threshold.
     KindNodeKeyManager = 4,
     /// Compute runtime staking threshold.
     KindRuntimeCompute = 5,
     /// Keymanager runtime staking threshold.
     KindRuntimeKeyManager = 6,
+    /// Keymanager CHURP staking threshold.
+    KindKeyManagerChurp = 7,
 }
 
 /// Entry in the staking ledger.
@@ -175,6 +179,16 @@ pub struct DebondingDelegation {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, cbor::Encode, cbor::Decode)]
 #[repr(u8)]
 pub enum SlashReason {
+    // Slashing due to equivocation.
+    ConsensusEquivocation = 0x00,
+    // Slashing due to invalid commit behavior.
+    BeaconInvalidCommit = 0x01,
+    // Slashing due to invalid reveal behavior.
+    BeaconInvalidReveal = 0x02,
+    // Slashing due to nonparticipation.
+    BeaconNonparticipation = 0x03,
+    // Slashing due to light client attacks.
+    ConsensusLightClientAttack = 0x04,
     /// Slashing due to submission of incorrect results in runtime executor commitments.
     RuntimeIncorrectResults = 0x80,
     /// Slashing due to signing two different executor commits or proposed batches for the same

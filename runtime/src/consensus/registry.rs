@@ -436,6 +436,7 @@ impl Node {
 
 /// Runtime kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u32)]
 pub enum RuntimeKind {
     /// Invalid runtime that should never be explicitly set.
@@ -579,7 +580,6 @@ pub struct RuntimeStakingParameters {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
 pub struct EntityWhitelistRuntimeAdmissionPolicy {
     /// Entity whitelist configuration for each whitelisted entity.
-    #[cbor(optional)]
     pub entities: BTreeMap<signature::PublicKey, EntityWhitelistConfig>,
 }
 
@@ -638,6 +638,7 @@ pub struct RuntimeAdmissionPolicy {
 
 /// Runtime governance model.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum RuntimeGovernanceModel {
     /// Invalid model that should never be explicitly set.
@@ -841,6 +842,7 @@ impl SGXAttestation {
 
 /// TEE hardware implementation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum TEEHardware {
     /// Non-TEE implementation.

@@ -1,4 +1,5 @@
 use anyhow::anyhow;
+use num_traits::ToPrimitive;
 
 use crate::{
     common::namespace::Namespace,
@@ -88,22 +89,33 @@ pub fn verify_time(runtime_header: &Header, consensus_block: &LightBlockMeta) ->
     Ok(())
 }
 
-/// Verifies that the runtime header has state root consistent with consensus state.
-///
-/// Assumes the namespace in the runtime header has already been verified via `verify_namespace`.
-pub fn verify_state_root(state: &ConsensusState, runtime_header: &Header) -> Result<(), Error> {
+/// Verifies that the runtime header is consistent with consensus state.
+pub fn verify_runtime_header(state: &ConsensusState, runtime_header: &Header) -> Result<(), Error> {
     let roothash_state = RoothashState::new(&state);
-    let state_root = roothash_state
-        .state_root(runtime_header.namespace)
+    let runtime_state = roothash_state
+        .runtime_state(runtime_header.namespace)
         .map_err(|err| {
-            Error::VerificationFailed(anyhow!("failed to retrieve trusted state root: {}", err))
+            Error::VerificationFailed(anyhow!("failed to retrieve runtime state: {}", err))
         })?;
 
-    if runtime_header.state_root != state_root {
+    if runtime_state
+        .last_block_height
+        .checked_add(1)
+        .and_then(|v| v.to_u64())
+        != Some(state.height())
+    {
         return Err(Error::VerificationFailed(anyhow!(
-            "state root mismatch (expected: {} got: {})",
-            state_root,
-            runtime_header.state_root
+            "runtime header height mismatch (last block height: {} state height: {})",
+            runtime_state.last_block_height,
+            state.height(),
+        )));
+    }
+
+    if *runtime_header != runtime_state.last_block.header {
+        return Err(Error::VerificationFailed(anyhow!(
+            "runtime header mismatch (expected: {} got: {})",
+            runtime_state.last_block.header.encoded_hash(),
+            runtime_header.encoded_hash(),
         )));
     }
 

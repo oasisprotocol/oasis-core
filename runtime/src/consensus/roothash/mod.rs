@@ -113,7 +113,6 @@ impl MessageEvent {
 
 /// Per-runtime state.
 #[derive(Clone, Debug, Default, PartialEq, Eq, cbor::Encode, cbor::Decode)]
-#[cbor(allow_unknown)]
 pub struct RuntimeState {
     /// Latest per-epoch runtime descriptor.
     pub runtime: Runtime,
@@ -137,10 +136,12 @@ pub struct RuntimeState {
 
     /// Committee the executor pool is collecting commitments for.
     #[cbor(optional)]
-    pub commitee: Option<Committee>,
-    // NOTE: Commitment pool deserialization is currently not supported.
-    /// Consensus height at which the round is scheduled for forced finalization.
+    pub committee: Option<Committee>,
+    /// Commitment pool that collects the executor commitments.
     #[cbor(optional)]
+    pub commitment_pool: Option<Pool>,
+    /// Consensus height at which the round is scheduled for forced finalization.
+    #[cbor(optional, rename = "timeout")]
     pub next_timeout: i64,
 
     /// Liveness statistics for the current epoch.
@@ -156,7 +157,8 @@ pub struct LivenessStatistics {
 
     /// A list of counters, specified in committee order (e.g. counter at index i has the value for
     /// node i in the committee).
-    pub good_rounds: Vec<u64>,
+    #[cbor(optional, rename = "good_rounds")]
+    pub live_rounds: Vec<u64>,
 
     /// A list that records the number of finalized rounds when a node acted as a proposed with the
     /// highest rank.

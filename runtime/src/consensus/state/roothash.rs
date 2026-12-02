@@ -41,8 +41,9 @@ impl<T: ImmutableMKVS> ImmutableState<'_, T> {
             .mkvs
             .get(&RuntimeKeyFmt(Hash::digest_bytes(id.as_ref())).encode())
         {
-            Ok(Some(b)) => cbor::from_slice_non_strict(&b)
-                .map_err(|err| StateError::Unavailable(anyhow!(err)).into()),
+            Ok(Some(b)) => {
+                cbor::from_slice(&b).map_err(|err| StateError::Unavailable(anyhow!(err)).into())
+            }
             Ok(None) => Err(Error::InvalidRuntime(id)),
             Err(err) => Err(StateError::Unavailable(anyhow!(err)).into()),
         }
@@ -115,9 +116,44 @@ impl<T: ImmutableMKVS> ImmutableState<'_, T> {
 
 #[cfg(test)]
 mod test {
-    use crate::storage::mkvs::{
-        interop::{Fixture, ProtocolServer},
-        Root, RootType, Tree,
+    use std::collections::HashMap;
+
+    use crate::{
+        common::{
+            crypto::signature::{PublicKey, Signature},
+            quantity::Quantity,
+            version::{ProtocolVersions, Version},
+            versioned::Versioned,
+        },
+        consensus::{
+            address::Address,
+            governance::{
+                CancelUpgradeProposal, ChangeParametersProposal, ProposalContent, ProposalMetadata,
+                ProposalVote, UpgradeProposal, Vote,
+            },
+            registry::{
+                AnyNodeRuntimeAdmissionPolicy, EntityWhitelistConfig,
+                EntityWhitelistRoleAdmissionPolicy, EntityWhitelistRoleConfig,
+                EntityWhitelistRuntimeAdmissionPolicy, ExecutorParameters, MaxNodesConstraint,
+                MinPoolSizeConstraint, PerRoleAdmissionPolicy, RolesMask, Runtime,
+                RuntimeAdmissionPolicy, RuntimeGenesis, RuntimeGovernanceModel, RuntimeKind,
+                RuntimeStakingParameters, SchedulingConstraints, StorageParameters, TEEHardware,
+                TxnSchedulerParameters, ValidatorSetConstraint, VersionInfo,
+            },
+            roothash::{
+                ComputeResultsHeader, ExecutorCommitment, ExecutorCommitmentFailure,
+                ExecutorCommitmentHeader, GovernanceMessage, Message, RegistryMessage,
+                SchedulerCommitment, StakingMessage,
+            },
+            scheduler::{self, CommitteeKind, Role},
+            staking::{
+                Escrow, ReclaimEscrow, Slash, SlashReason, ThresholdKind, Transfer, Withdraw,
+            },
+        },
+        storage::mkvs::{
+            interop::{Fixture, ProtocolServer},
+            Root, RootType, Tree,
+        },
     };
 
     use super::*;
@@ -134,7 +170,7 @@ mod test {
         let mock_consensus_root = Root {
             version: 1,
             root_type: RootType::State,
-            hash: Hash::from("8e39bf193f8a954ab8f8d7cb6388c591fd0785ea060bbd8e3752e266b54499d3"),
+            hash: Hash::from("af4c960d7c4e3e090c278125ea2edff45895e20a3b96103be480cbc67870819d"),
             ..Default::default()
         };
         let mkvs = Tree::builder()
@@ -146,13 +182,18 @@ mod test {
         let runtime_id =
             Namespace::from("8000000000000000000000000000000000000000000000000000000000000010");
 
+        let signers = [
+            PublicKey::from("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0"),
+            PublicKey::from("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1"),
+        ];
+
         // Test fetching runtime state.
         let runtime_state = state
             .runtime_state(runtime_id)
             .expect("runtime state query should work");
-        println!("{:?}", runtime_state);
+
         assert_eq!(runtime_state.runtime.id, runtime_id);
-        assert!(!runtime_state.suspended);
+        assert!(runtime_state.suspended);
         assert_eq!(runtime_state.genesis_block.header.round, 1);
         assert_eq!(
             runtime_state.genesis_block.header.io_root,
@@ -174,6 +215,306 @@ mod test {
         assert_eq!(runtime_state.last_block_height, 90);
         assert_eq!(runtime_state.last_normal_round, 10);
         assert_eq!(runtime_state.last_normal_height, 90);
+
+        let committee = runtime_state.committee.unwrap();
+        assert_eq!(committee.runtime_id, runtime_id);
+        assert_eq!(committee.kind, scheduler::CommitteeKind::ComputeExecutor);
+        assert_eq!(committee.members.len(), 2);
+        assert_eq!(committee.members[0].role, scheduler::Role::Worker);
+        assert_eq!(committee.members[0].public_key, signers[0]);
+        assert_eq!(committee.members[1].role, scheduler::Role::BackupWorker);
+        assert_eq!(committee.members[1].public_key, signers[1]);
+        assert_eq!(committee.valid_for, 123);
+
+        let commitment_pool = runtime_state.commitment_pool.unwrap();
+        assert_eq!(commitment_pool.highest_rank, 1);
+        assert_eq!(commitment_pool.scheduler_commitments.len(), 3);
+        assert!(commitment_pool.scheduler_commitments.contains_key(&0));
+        assert_eq!(
+            commitment_pool.scheduler_commitments[&0],
+            SchedulerCommitment {
+                commitment: Some(ExecutorCommitment {
+                    node_id: signers[0],
+                    header: ExecutorCommitmentHeader {
+                        scheduler_id: signers[0],
+                        header: ComputeResultsHeader {
+                            round: 1,
+                            previous_hash: Hash::digest_bytes("previous hash 1".as_bytes()),
+                            io_root: Some(Hash::digest_bytes("io root 1".as_bytes())),
+                            state_root: Some(Hash::digest_bytes("state root 1".as_bytes())),
+                            messages_hash: Some(Hash::digest_bytes("messages hash 1".as_bytes())),
+                            in_msgs_hash: Some(Hash::digest_bytes("in msgs hash 1".as_bytes())),
+                            in_msgs_count: 10,
+                        },
+                        failure: ExecutorCommitmentFailure::FailureUnknown,
+                        rak_signature: Some(Signature([
+                            1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                        ])),
+                    },
+                    signature: Signature([
+                        2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                    ]),
+                    messages: vec![
+                        Message::Staking(Versioned {
+                            version: 1,
+                            inner: StakingMessage::Transfer(Transfer {
+                                to: Address::from(&[
+                                    1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                                ]),
+                                amount: Quantity::from(11u8),
+                            }),
+                        }),
+                        Message::Staking(Versioned {
+                            version: 2,
+                            inner: StakingMessage::Withdraw(Withdraw {
+                                from: Address::from(&[
+                                    2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                                ]),
+                                amount: Quantity::from(22u8),
+                            }),
+                        }),
+                        Message::Staking(Versioned {
+                            version: 3,
+                            inner: StakingMessage::AddEscrow(Escrow {
+                                account: Address::from(&[
+                                    3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                                ]),
+                                amount: Quantity::from(33u8),
+                            }),
+                        }),
+                        Message::Staking(Versioned {
+                            version: 4,
+                            inner: StakingMessage::ReclaimEscrow(ReclaimEscrow {
+                                account: Address::from(&[
+                                    4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                                ]),
+                                shares: Quantity::from(44u8),
+                            }),
+                        }),
+                        Message::Registry(Versioned {
+                            version: 5,
+                            inner: RegistryMessage::UpdateRuntime(Box::new(Runtime {
+                                v: 10,
+                                id: runtime_id,
+                                entity_id: signers[0],
+                                genesis: RuntimeGenesis {
+                                    state_root: Hash::digest_bytes("genesis state root".as_bytes()),
+                                    round: 42,
+                                },
+                                kind: RuntimeKind::KindCompute,
+                                tee_hardware: TEEHardware::TEEHardwareIntelSGX,
+                                deployments: vec![VersionInfo {
+                                    version: Version::new(1, 2, 3),
+                                    valid_from: 123,
+                                    tee: vec![1, 1, 1, 1, 1],
+                                    bundle_checksum: vec![2, 2, 2, 2, 2],
+                                }],
+                                key_manager: Some(runtime_id),
+                                executor: ExecutorParameters {
+                                    group_size: 1,
+                                    group_backup_size: 2,
+                                    allowed_stragglers: 3,
+                                    round_timeout: 4,
+                                    max_messages: 5,
+                                    min_live_rounds_percent: 6,
+                                    max_missed_proposals_percent: 7,
+                                    min_live_rounds_eval: 8,
+                                    max_liveness_fails: 9,
+                                },
+                                txn_scheduler: TxnSchedulerParameters {
+                                    batch_flush_timeout: 1,
+                                    max_batch_size: 2,
+                                    max_batch_size_bytes: 3,
+                                    max_in_messages: 4,
+                                    propose_batch_timeout: 5
+                                },
+                                storage: StorageParameters {
+                                    checkpoint_interval: 1,
+                                    checkpoint_num_kept: 2,
+                                    checkpoint_chunk_size: 3
+                                },
+                                admission_policy: RuntimeAdmissionPolicy {
+                                    any_node: Some(AnyNodeRuntimeAdmissionPolicy {}),
+                                    entity_whitelist: Some(EntityWhitelistRuntimeAdmissionPolicy {
+                                        entities: BTreeMap::from([(
+                                            signers[0],
+                                            EntityWhitelistConfig {
+                                                max_nodes: BTreeMap::from([(
+                                                    RolesMask::ROLE_COMPUTE_WORKER,
+                                                    1
+                                                )])
+                                            }
+                                        ),])
+                                    }),
+                                    per_role: BTreeMap::from([(
+                                        RolesMask::ROLE_COMPUTE_WORKER,
+                                        PerRoleAdmissionPolicy {
+                                            entity_whitelist: Some(
+                                                EntityWhitelistRoleAdmissionPolicy {
+                                                    entities: BTreeMap::from([(
+                                                        signers[1],
+                                                        EntityWhitelistRoleConfig { max_nodes: 2 }
+                                                    ),])
+                                                }
+                                            )
+                                        }
+                                    ),])
+                                },
+                                constraints: BTreeMap::from([(
+                                    CommitteeKind::ComputeExecutor,
+                                    BTreeMap::from([(
+                                        Role::Worker,
+                                        SchedulingConstraints {
+                                            validator_set: Some(ValidatorSetConstraint {}),
+                                            max_nodes: Some(MaxNodesConstraint { limit: 1 }),
+                                            min_pool_size: Some(MinPoolSizeConstraint { limit: 2 }),
+                                        }
+                                    ),])
+                                ),]),
+                                staking: RuntimeStakingParameters {
+                                    thresholds: BTreeMap::from([(
+                                        ThresholdKind::KindNodeValidator,
+                                        Quantity::from(1u8)
+                                    ),]),
+                                    slashing: BTreeMap::from([(
+                                        SlashReason::RuntimeIncorrectResults,
+                                        Slash {
+                                            amount: Quantity::from(1u8),
+                                            freeze_interval: 2,
+                                        }
+                                    ),]),
+                                    reward_equivocation: 1,
+                                    reward_bad_results: 2,
+                                    min_in_message_fee: Quantity::from(3u8),
+                                },
+                                governance_model: RuntimeGovernanceModel::GovernanceEntity,
+                            })),
+                        }),
+                        Message::Governance(Versioned {
+                            version: 6,
+                            inner: GovernanceMessage::CastVote(ProposalVote {
+                                id: 1,
+                                vote: Vote::No
+                            }),
+                        }),
+                        Message::Governance(Versioned {
+                            version: 7,
+                            inner: GovernanceMessage::SubmitProposal(ProposalContent {
+                                metadata: Some(ProposalMetadata {
+                                    title: "upgrade proposal title".to_string(),
+                                    description: "upgrade proposal description".to_string()
+                                }),
+                                upgrade: Some(UpgradeProposal {
+                                    v: 1,
+                                    handler: "upgrade handler".to_string(),
+                                    target: ProtocolVersions {
+                                        consensus_protocol: Version::new(1, 0, 0),
+                                        runtime_host_protocol: Version::new(0, 1, 0),
+                                        runtime_committee_protocol: Version::new(0, 0, 1),
+                                    },
+                                    epoch: 100,
+                                }),
+                                cancel_upgrade: None,
+                                change_parameters: None,
+                            })
+                        }),
+                        Message::Governance(Versioned {
+                            version: 8,
+                            inner: GovernanceMessage::SubmitProposal(ProposalContent {
+                                metadata: Some(ProposalMetadata {
+                                    title: "cancel upgrade proposal title".to_string(),
+                                    description: "cancel upgrade proposal description".to_string()
+                                }),
+                                upgrade: None,
+                                cancel_upgrade: Some(CancelUpgradeProposal { proposal_id: 210 }),
+                                change_parameters: None,
+                            })
+                        }),
+                        Message::Governance(Versioned {
+                            version: 9,
+                            inner: GovernanceMessage::SubmitProposal(ProposalContent {
+                                metadata: Some(ProposalMetadata {
+                                    title: "change parameters proposal title".to_string(),
+                                    description: "change parameters proposal description"
+                                        .to_string()
+                                }),
+                                upgrade: None,
+                                cancel_upgrade: None,
+                                change_parameters: Some(ChangeParametersProposal {
+                                    module: "module".to_string(),
+                                    changes: Some(cbor::to_value("changes")),
+                                })
+                            })
+                        }),
+                    ],
+                }),
+                votes: HashMap::from([
+                    (
+                        signers[0],
+                        Some(Hash::digest_bytes("vote signer 0".as_bytes()))
+                    ),
+                    (signers[1], None),
+                ]),
+            }
+        );
+        assert!(commitment_pool.scheduler_commitments.contains_key(&1));
+        assert_eq!(
+            commitment_pool.scheduler_commitments[&1],
+            SchedulerCommitment {
+                commitment: Some(ExecutorCommitment {
+                    node_id: signers[1],
+                    header: ExecutorCommitmentHeader {
+                        scheduler_id: signers[1],
+                        header: ComputeResultsHeader {
+                            round: 2,
+                            previous_hash: Hash::digest_bytes("previous hash 2".as_bytes()),
+                            io_root: Some(Hash::digest_bytes("io root 2".as_bytes())),
+                            state_root: Some(Hash::digest_bytes("state root 2".as_bytes())),
+                            messages_hash: Some(Hash::digest_bytes("messages hash 2".as_bytes())),
+                            in_msgs_hash: Some(Hash::digest_bytes("in msgs hash 2".as_bytes())),
+                            in_msgs_count: 20,
+                        },
+                        failure: ExecutorCommitmentFailure::FailureUnknown,
+                        rak_signature: Some(Signature([
+                            1, 3, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                        ])),
+                    },
+                    signature: Signature([
+                        2, 4, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                    ]),
+                    messages: vec![],
+                }),
+                votes: HashMap::from([(
+                    signers[1],
+                    Some(Hash::digest_bytes("vote signer 1".as_bytes()))
+                ),]),
+            }
+        );
+        assert!(commitment_pool.scheduler_commitments.contains_key(&2));
+        assert_eq!(
+            commitment_pool.scheduler_commitments[&2],
+            SchedulerCommitment {
+                commitment: None,
+                votes: HashMap::new(),
+            }
+        );
+        assert!(commitment_pool.discrepancy);
+
+        assert_eq!(runtime_state.next_timeout, 1);
+
+        let liveness_stats = runtime_state.liveness_stats.unwrap();
+        assert_eq!(liveness_stats.total_rounds, 1);
+        assert_eq!(liveness_stats.live_rounds, [1, 2, 3]);
+        assert_eq!(liveness_stats.finalized_proposals, [4, 5, 6]);
+        assert_eq!(liveness_stats.missed_proposals, [7, 8, 9]);
 
         // Test fetching past round roots.
         let past_round_roots = state

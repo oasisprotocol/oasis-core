@@ -28,6 +28,7 @@ pub enum Error {
 
 /// Cipher suite identifier.
 #[derive(Clone, Debug, Default, PartialEq, Eq, cbor::Decode, cbor::Encode)]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum SuiteId {
     /// The NIST P-384 elliptic curve group with the SHA3-384 hash function

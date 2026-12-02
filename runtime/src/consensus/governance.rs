@@ -15,6 +15,7 @@ use crate::{
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, cbor::Encode, cbor::Decode,
 )]
+#[cbor(with_default)]
 #[repr(u8)]
 pub enum Vote {
     /// Invalid vote that should never be explicitly set.
@@ -36,6 +37,16 @@ pub struct ProposalVote {
 
     /// Proposal vote.
     pub vote: Vote,
+}
+
+/// Metadata about a proposal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, cbor::Encode, cbor::Decode)]
+pub struct ProposalMetadata {
+    /// Title is the human-readable proposal title.
+    pub title: String,
+    /// Description is the human-readable description.
+    #[cbor(optional)]
+    pub description: String,
 }
 
 /// Upgrade proposal content.
@@ -63,6 +74,8 @@ pub struct ChangeParametersProposal {
 /// Consensus layer governance proposal content.
 #[derive(Clone, Debug, Default, PartialEq, Eq, cbor::Encode, cbor::Decode)]
 pub struct ProposalContent {
+    #[cbor(optional)]
+    pub metadata: Option<ProposalMetadata>,
     #[cbor(optional)]
     pub upgrade: Option<UpgradeProposal>,
     #[cbor(optional)]
