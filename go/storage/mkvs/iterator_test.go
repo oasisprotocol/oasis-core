@@ -12,6 +12,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/oasisprotocol/oasis-core/go/common/crypto/hash"
+	db "github.com/oasisprotocol/oasis-core/go/storage/mkvs/db/api"
+	pathBadgerDb "github.com/oasisprotocol/oasis-core/go/storage/mkvs/db/pathbadger"
 	"github.com/oasisprotocol/oasis-core/go/storage/mkvs/node"
 	"github.com/oasisprotocol/oasis-core/go/storage/mkvs/syncer"
 	"github.com/oasisprotocol/oasis-core/go/storage/mkvs/writelog"
@@ -231,12 +234,12 @@ type testCase struct {
 	pos  int
 }
 
-func TestIteratorSeekSkipsSubtrees(t *testing.T) {
+// seekSkipsSubtreesTree returns a tree with many keys under prefix 0x40 and a few keys under prefix
+// 0x60, and seek keys that sort after all keys under prefix 0x40.
+func seekSkipsSubtreesTree(t *testing.T) (Tree, node.Root, [][]byte) {
 	ctx := context.Background()
 	tree := New(nil, nil, node.RootTypeState)
-	defer tree.Close()
 
-	// Many keys under prefix 0x40 and a few keys under prefix 0x60.
 	for i := 0; i < 1000; i++ {
 		var buf [8]byte
 		binary.BigEndian.PutUint64(buf[:], uint64(i))
@@ -252,14 +255,23 @@ func TestIteratorSeekSkipsSubtrees(t *testing.T) {
 	require.NoError(t, err, "Commit")
 	root := node.Root{Namespace: testNs, Version: 0, Type: node.RootTypeState, Hash: rootHash}
 
-	// Seeking to keys that sort after all keys under prefix 0x40 must not visit that subtree.
-	for _, seek := range [][]byte{
+	seeks := [][]byte{
 		{0x41},
 		{0x5f},
 		append([]byte{0x40}, bytes.Repeat([]byte{0xff}, 33)...),
-	} {
+	}
+	return tree, root, seeks
+}
+
+func TestIteratorSeekSkipsSubtrees(t *testing.T) {
+	ctx := context.Background()
+	tree, root, seeks := seekSkipsSubtreesTree(t)
+	defer tree.Close()
+
+	// Seeking to keys that sort after all keys under prefix 0x40 must not visit that subtree.
+	for _, seek := range seeks {
 		rsp, err := tree.SyncIterate(ctx, &syncer.IterateRequest{
-			Tree:     syncer.TreeID{Root: root, Position: rootHash},
+			Tree:     syncer.TreeID{Root: root, Position: root.Hash},
 			Key:      seek,
 			Prefetch: 1,
 		})
@@ -276,6 +288,275 @@ func TestIteratorSeekSkipsSubtrees(t *testing.T) {
 		require.EqualValues(t, 1, stats.SyncIterateCount, "SyncIterateCount")
 		it.Close()
 		remoteTree.Close()
+	}
+}
+
+func TestIteratorLegacySeekMissingPosition(t *testing.T) {
+	ctx := t.Context()
+	host, root, _ := seekSkipsSubtreesTree(t)
+	defer host.Close()
+
+	// The first byte skips the subtree under 0x40. The second would lead the legacy
+	// search further into that subtree even when it cannot find the requested node.
+	var empty hash.Hash
+	empty.Empty()
+	positions := []hash.Hash{{}, empty, hash.NewFromBytes([]byte("unknown position"))}
+	for _, version := range []uint16{0, 1} {
+		for _, prefetch := range []uint16{0, 1} {
+			req := syncer.IterateRequest{
+				Tree:         syncer.TreeID{Root: root, Position: root.Hash},
+				Key:          []byte{0x41, 0x00},
+				Prefetch:     prefetch,
+				ProofVersion: version,
+			}
+			want, err := host.SyncIterate(ctx, &req)
+			require.NoError(t, err)
+			for _, position := range positions {
+				req.Tree.Position = position
+				got, err := host.SyncIterate(ctx, &req)
+				require.NoError(t, err)
+				require.Equal(t, want.Proof, got.Proof, "version %d, prefetch %d, position %s", version, prefetch, position)
+			}
+		}
+	}
+}
+
+func TestIteratorLegacySeekEviction(t *testing.T) {
+	ctx := t.Context()
+	ndb, err := pathBadgerDb.New(&db.Config{
+		DB:           t.TempDir(),
+		NoFsync:      true,
+		Namespace:    testNs,
+		MaxCacheSize: 16 * 1024 * 1024,
+	})
+	require.NoError(t, err, "New")
+	defer ndb.Close()
+
+	// Many keys under prefix 0x40, so that the subtree under it is deep.
+	writer := New(nil, ndb, node.RootTypeState, Capacity(0, 0)).(*tree)
+	defer writer.Close()
+	for i := 0; i < 1000; i++ {
+		var buf [8]byte
+		binary.BigEndian.PutUint64(buf[:], uint64(i))
+		h := sha256.Sum256(buf[:])
+		err = writer.Insert(ctx, append([]byte{0x40}, h[:]...), []byte("value"))
+		require.NoError(t, err, "Insert")
+	}
+	err = writer.Insert(ctx, []byte{0x60}, []byte("value"))
+	require.NoError(t, err, "Insert")
+	_, rootHash, err := writer.Commit(ctx, testNs, 0)
+	require.NoError(t, err, "Commit")
+	root := node.Root{Namespace: testNs, Version: 0, Type: node.RootTypeState, Hash: rootHash}
+
+	// The nodes on the path selected by the bits of a key that sorts after all keys under prefix
+	// 0x40, which iterators predating subtree skipping request with that key.
+	seek := append([]byte{0x41}, make([]byte, 32)...)
+	seekBitLength, err := node.Key(seek).BitLength()
+	require.NoError(t, err, "BitLength")
+	seekPath := func(ptr *node.Pointer) []*node.Pointer {
+		var path []*node.Pointer
+		var bitDepth node.Depth
+		for ptr != nil {
+			n, ok := ptr.Node.(*node.InternalNode)
+			if !ok {
+				break
+			}
+			bitDepth += n.LabelBitLength
+			if seekBitLength <= bitDepth {
+				break
+			}
+			ptr = n.Left
+			if node.Key(seek).MustGetBit(bitDepth) {
+				ptr = n.Right
+			}
+			if ptr != nil {
+				path = append(path, ptr)
+			}
+		}
+		return path
+	}
+	positions := seekPath(writer.cache.pendingRoot)
+	require.Greater(t, len(positions), 4, "the path should be deep")
+
+	// Locating a node on a host with a tiny cache evicts the nodes on the path to it from the cache,
+	// which must not affect them in the proof.
+	var verifier syncer.ProofVerifier
+	for depth, position := range positions {
+		host := NewWithRoot(nil, ndb, root, Capacity(2, 0))
+		rsp, err := host.SyncIterate(ctx, &syncer.IterateRequest{
+			Tree: syncer.TreeID{Root: root, Position: position.Hash},
+			Key:  seek,
+		})
+		host.Close()
+		require.NoError(t, err, "SyncIterate (depth %d)", depth+1)
+		verified, err := verifier.VerifyProof(ctx, rootHash, &rsp.Proof)
+		require.NoError(t, err, "VerifyProof (depth %d)", depth+1)
+		path := seekPath(verified)
+		require.Greater(t, len(path), depth, "path to the requested node (depth %d)", depth+1)
+		require.Equal(t, position.Hash, path[depth].Hash, "requested node (depth %d)", depth+1)
+		require.NotNil(t, path[depth].Node, "requested node (depth %d)", depth+1)
+	}
+}
+
+func TestIteratorLegacySeek(t *testing.T) {
+	ctx := context.Background()
+	host, root, seeks := seekSkipsSubtreesTree(t)
+	defer host.Close()
+
+	// Iterators predating subtree skipping descend into the subtree under prefix 0x40, so the
+	// host must serve the nodes they request.
+	for _, seek := range seeks {
+		var syncIterateCount [2]int
+		for i, legacy := range []bool{false, true} {
+			stats := syncer.NewStatsCollector(host)
+			remoteTree := NewWithRoot(stats, nil, root).(*tree)
+			var it interface {
+				Seek(node.Key)
+				Next()
+				Valid() bool
+				Key() node.Key
+				Err() error
+			}
+			switch legacy {
+			case false:
+				it = remoteTree.NewIterator(ctx)
+			case true:
+				it = newLegacyIterator(ctx, remoteTree, 0)
+			}
+
+			var keys [][]byte
+			for it.Seek(seek); it.Valid(); it.Next() {
+				keys = append(keys, it.Key())
+			}
+			require.NoError(t, it.Err(), "iterator after seek %X (legacy: %t)", seek, legacy)
+			require.EqualValues(t, [][]byte{{0x60, 0x01}, {0x60, 0x02}}, keys, "keys after seek %X (legacy: %t)", seek, legacy)
+			syncIterateCount[i] = stats.SyncIterateCount
+			remoteTree.Close()
+		}
+
+		// The subtree that only legacy iterators visit fits into a single follow-up request.
+		require.LessOrEqual(t, syncIterateCount[1], syncIterateCount[0]+1, "SyncIterateCount for seek %X", seek)
+	}
+}
+
+func TestIteratorLegacySeekIntermediateHost(t *testing.T) {
+	ctx := context.Background()
+	upstream, root, seeks := seekSkipsSubtreesTree(t)
+	defer upstream.Close()
+
+	it := upstream.NewIterator(ctx)
+	it.Seek(node.Key{0x40})
+	require.True(t, it.Valid(), "iterator should be valid")
+	cachedKey := it.Key()
+	it.Close()
+
+	// Iterators predating subtree skipping may also reach the host through an intermediate host
+	// that fetches missing nodes from the upstream host. When an earlier read cached the path to
+	// the smallest key under prefix 0x40, the intermediate host needs to fetch nodes that are not
+	// on the path selected by the requested key, which the upstream host cannot locate.
+	for _, seek := range seeks {
+		for _, warm := range []bool{false, true} {
+			intermediate := NewWithRoot(upstream, nil, root)
+			if warm {
+				value, err := intermediate.Get(ctx, cachedKey)
+				require.NoError(t, err, "Get")
+				require.NotNil(t, value, "Get")
+			}
+
+			remoteTree := NewWithRoot(intermediate, nil, root).(*tree)
+			it := newLegacyIterator(ctx, remoteTree, 0)
+			var keys [][]byte
+			for it.Seek(seek); it.Valid(); it.Next() {
+				keys = append(keys, it.Key())
+			}
+			require.NoError(t, it.Err(), "iterator after seek %X (warm: %t)", seek, warm)
+			require.EqualValues(t, [][]byte{{0x60, 0x01}, {0x60, 0x02}}, keys, "keys after seek %X (warm: %t)", seek, warm)
+			remoteTree.Close()
+			intermediate.Close()
+		}
+	}
+}
+
+func TestIteratorLegacySeekRandom(t *testing.T) {
+	ctx := context.Background()
+	rng := rand.New(rand.NewSource(1))
+
+	// Use short keys over a small alphabet so that many keys share prefixes or are prefixes of
+	// other keys, and seek keys over a larger alphabet so that they often diverge from the path
+	// within the label of an internal node.
+	randomKey := func(maxLen int, alphabet []byte) []byte {
+		key := make([]byte, rng.Intn(maxLen+1))
+		for i := range key {
+			key[i] = alphabet[rng.Intn(len(alphabet))]
+		}
+		return key
+	}
+
+	host := New(nil, nil, node.RootTypeState)
+	defer host.Close()
+	keySet := make(map[string]struct{})
+	for i := 0; i < 200; i++ {
+		key := randomKey(4, []byte{0x00, 0x0f, 0x80, 0xf0, 0xff})
+		keySet[string(key)] = struct{}{}
+		err := host.Insert(ctx, key, []byte("value"))
+		require.NoError(t, err, "Insert")
+	}
+	keys := make([]string, 0, len(keySet))
+	for key := range keySet {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	_, rootHash, err := host.Commit(ctx, testNs, 0)
+	require.NoError(t, err, "Commit")
+	root := node.Root{Namespace: testNs, Version: 0, Type: node.RootTypeState, Hash: rootHash}
+
+	// Legacy iterators against the current host, also with the host including only the requested
+	// node in each follow-up request, and current iterators against a legacy host.
+	for _, tc := range []struct {
+		legacyHost bool
+		chunkSize  uint64
+	}{
+		{false, legacySeekChunkSize},
+		{false, 1},
+		{true, legacySeekChunkSize},
+	} {
+		func() {
+			defer func(size uint64) { legacySeekChunkSize = size }(legacySeekChunkSize)
+			legacySeekChunkSize = tc.chunkSize
+
+			for i := 0; i < 500; i++ {
+				seek := randomKey(5, []byte{0x00, 0x01, 0x0f, 0x10, 0x7f, 0x80, 0x81, 0xf0, 0xf1, 0xff})
+				prefetch := []uint16{0, 3}[rng.Intn(2)]
+				var it interface {
+					Seek(node.Key)
+					Next()
+					Valid() bool
+					Key() node.Key
+					Err() error
+				}
+				var remoteTree *tree
+				switch tc.legacyHost {
+				case false:
+					remoteTree = NewWithRoot(host, nil, root).(*tree)
+					it = newLegacyIterator(ctx, remoteTree, prefetch)
+				case true:
+					rs := &legacyHost{ReadSyncer: host, tree: host.(*tree)}
+					remoteTree = NewWithRoot(rs, nil, root).(*tree)
+					it = remoteTree.NewIterator(ctx, IteratorPrefetch(prefetch))
+				}
+				it.Seek(seek)
+				for idx := sort.SearchStrings(keys, string(seek)); idx < len(keys); idx++ {
+					require.NoError(t, it.Err(), "iterator after seek %X", seek)
+					require.True(t, it.Valid(), "iterator should be valid after seek %X", seek)
+					require.Equal(t, keys[idx], string(it.Key()), "key after seek %X", seek)
+					it.Next()
+				}
+				require.NoError(t, it.Err(), "iterator after seek %X", seek)
+				require.False(t, it.Valid(), "iterator should be exhausted after seek %X", seek)
+				remoteTree.Close()
+			}
+		}()
 	}
 }
 
