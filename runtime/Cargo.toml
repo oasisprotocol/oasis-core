@@ -24,7 +24,7 @@ sgx-isa = { version = "0.6.0", features = ["sgxstd"] }
 mbedtls = { version = "0.13.6", features = ["x509", "chrono"] }
 yasna = { version = "0.6.0", features = ["num-bigint"] }
 bitflags = "2.6.0"
-snow = "0.10.0"
+snow = "0.10.3"
 percent-encoding = "2.2.0"
 chrono = "0.4.19"
 base64 = "0.23.1"

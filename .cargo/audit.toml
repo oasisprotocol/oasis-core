@@ -1,10 +1,2 @@
 [advisories]
-ignore = [
-    "RUSTSEC-2023-0071", # Does not affect our current use of the library.
-    "RUSTSEC-2026-0049", # Vulnerable crate is only used in simple-rofl test runtime.
-    "RUSTSEC-2026-0098", # Vulnerable crate is only used in simple-rofl test runtime.
-    "RUSTSEC-2026-0099", # Vulnerable crate is only used in simple-rofl test runtime.
-    "RUSTSEC-2026-0104", # Vulnerable crate is only used in simple-rofl test runtime.
-    "RUSTSEC-2026-0382", # Vulnerable crate is only used in simple-rofl test runtime.
-    "RUSTSEC-2026-0620", # Used by snow 0.10.0, should be unaffected.
-]
+ignore = []
