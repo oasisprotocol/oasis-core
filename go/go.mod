@@ -25,7 +25,7 @@ require (
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/eapache/channels v1.1.0
 	github.com/fxamacker/cbor/v2 v2.4.0
-	github.com/gammazero/deque v1.2.3
+	github.com/gammazero/deque v1.2.4
 	github.com/go-kit/log v0.2.1
 	github.com/goki/go-difflib v1.2.1
 	github.com/golang/protobuf v1.5.4
