@@ -17,8 +17,8 @@ func (t *tree) Insert(ctx context.Context, key, value []byte) error {
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return err
 	}
 
 	// Remember where the path from root to target node ends (will end).
@@ -243,6 +243,9 @@ func (t *tree) doInsert( // nolint: gocyclo
 		} else if nodeKeyBitLength-bitDepth == cpLength {
 			// Label is a prefix of the inserted key.
 			leafNode = ptr
+			// The leaf is now cached together with the new internal node, so it must no longer be
+			// eligible for eviction on its own.
+			t.cache.rollbackNode(ptr)
 			if keyRemainder.MustGetBit(cpLength) {
 				left = nil
 				right = newLeaf

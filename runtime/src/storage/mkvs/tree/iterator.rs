@@ -96,6 +96,11 @@ impl<'tree> TreeIterator<'tree> {
         if self.error.is_some() {
             return;
         }
+        if let Err(error) = self.tree.check_usable() {
+            self.error = Some(error);
+            self.reset();
+            return;
+        }
 
         while !self.pos.is_empty() {
             // Start where we left off.
@@ -308,6 +313,11 @@ impl mkvs::Iterator for TreeIterator<'_> {
 
     fn seek(&mut self, key: &[u8]) {
         if self.error.is_some() {
+            return;
+        }
+        if let Err(error) = self.tree.check_usable() {
+            self.error = Some(error);
+            self.reset();
             return;
         }
 

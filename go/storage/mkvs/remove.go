@@ -12,8 +12,8 @@ func (t *tree) RemoveExisting(ctx context.Context, key []byte) ([]byte, error) {
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return nil, ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return nil, err
 	}
 
 	// If the key has already been removed locally, don't try to remove it again.
@@ -29,6 +29,11 @@ func (t *tree) RemoveExisting(ctx context.Context, key []byte) ([]byte, error) {
 
 	newRoot, changed, existing, err := t.doRemove(ctx, t.cache.pendingRoot, 0, key)
 	if err != nil {
+		if changed {
+			// The removal failed after it has already modified the in-memory tree.
+			t.inconsistent = fmt.Errorf("%w: %w", ErrInconsistent, err)
+			return nil, t.inconsistent
+		}
 		return nil, err
 	}
 
@@ -52,6 +57,10 @@ func (t *tree) Remove(ctx context.Context, key []byte) error {
 	return err
 }
 
+// doRemove removes the key from the subtree rooted at ptr.
+//
+// On error, the returned changed flag indicates whether the in-memory tree has already been
+// modified before the error occurred.
 func (t *tree) doRemove(
 	ctx context.Context,
 	ptr *node.Pointer,
@@ -82,36 +91,42 @@ func (t *tree) doRemove(
 		// needed.
 		bitLength := bitDepth + n.LabelBitLength
 
-		var changed bool
-		var existing []byte
+		var child **node.Pointer
 		switch {
 		case keyBitLength < bitLength:
 			// Lookup key is too short for the current n.Label, so it doesn't exist.
 			return ptr, false, nil, nil
 		case keyBitLength == bitLength:
-			n.LeafNode, changed, existing, err = t.doRemove(ctx, n.LeafNode, bitLength, key)
+			child = &n.LeafNode
 		case key.MustGetBit(bitLength):
-			n.Right, changed, existing, err = t.doRemove(ctx, n.Right, bitLength, key)
+			child = &n.Right
 		default:
-			n.Left, changed, existing, err = t.doRemove(ctx, n.Left, bitLength, key)
+			child = &n.Left
 		}
+		newChild, changed, existing, err := t.doRemove(ctx, *child, bitLength, key)
 		if err != nil {
-			return nil, false, existing, err
+			// Keep the existing child as replacing it would unlink a live subtree.
+			return nil, changed, nil, err
 		}
+		*child = newChild
 
 		// Fetch and check the remaining children.
 		var remainingLeaf node.Node
 		if n.LeafNode != nil {
 			// NOTE: The leaf node is always included with the internal node.
+			if n.LeafNode.Node == nil {
+				// Never treat an existing leaf as removed.
+				return nil, changed, nil, errLeafNodeMissing
+			}
 			remainingLeaf = n.LeafNode.Node
 		}
 		remainingLeft, err := t.cache.derefNodePtr(ctx, n.Left, t.newFetcherSyncGet(key, true))
 		if err != nil {
-			return nil, false, nil, err
+			return nil, changed, nil, err
 		}
 		remainingRight, err := t.cache.derefNodePtr(ctx, n.Right, t.newFetcherSyncGet(key, true))
 		if err != nil {
-			return nil, false, nil, err
+			return nil, changed, nil, err
 		}
 
 		// If exactly one child including LeafNode remains, collapse it.
@@ -139,7 +154,8 @@ func (t *tree) doRemove(
 			case *node.InternalNode:
 				inode.Label, err = n.Label.Merge(n.LabelBitLength, inode.Label, inode.LabelBitLength)
 				if err != nil {
-					return nil, false, nil, err
+					// The child has already been detached from this node.
+					return nil, true, nil, err
 				}
 				inode.LabelBitLength += n.LabelBitLength
 				if inode.Clean {

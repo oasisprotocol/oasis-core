@@ -13,7 +13,13 @@ import (
 	"github.com/oasisprotocol/oasis-core/go/storage/mkvs/syncer"
 )
 
-var errRemoveLocked = errors.New("mkvs: tried to remove locked pointer")
+var (
+	errRemoveLocked = errors.New("mkvs: tried to remove locked pointer")
+
+	// errLeafNodeMissing is the error returned when an internal node's leaf node is not available
+	// in memory and cannot be fetched (e.g., because the internal node has local modifications).
+	errLeafNodeMissing = errors.New("mkvs: internal node's leaf node is not available")
+)
 
 // cache handles the in-memory tree cache.
 type cache struct {
@@ -205,7 +211,7 @@ func (c *cache) commitNode(ptr *node.Pointer) {
 }
 
 // rollbackNode marks a tree node as no longer being eligible for
-// eviction due to it becoming dirty.
+// eviction, e.g., due to it becoming dirty.
 func (c *cache) rollbackNode(ptr *node.Pointer) {
 	if ptr.LRU == nil {
 		// Node has not yet been committed to cache.
@@ -340,6 +346,10 @@ func (c *cache) derefNodePtr(
 			// If this is an internal node, check if the leaf node has been evicted.
 			// In this case treat it as if we need to re-fetch the node.
 			if n.LeafNode != nil && n.LeafNode.Node == nil {
+				if !ptr.Clean {
+					// Re-fetching a dirty node would discard local modifications.
+					return nil, errLeafNodeMissing
+				}
 				c.removeNode(ptr)
 				refetch = true
 			}

@@ -20,6 +20,11 @@ var (
 	// ErrKnownRootMismatch is the error returned by CommitKnown when the known
 	// root mismatches.
 	ErrKnownRootMismatch = errors.New("mkvs: known root mismatch")
+
+	// ErrInconsistent is the error returned when methods are used after an
+	// operation has failed after already modifying the in-memory tree. Such a
+	// tree MUST be discarded.
+	ErrInconsistent = errors.New("mkvs: tree is in an inconsistent state")
 )
 
 // ImmutableKeyValueTree is the immutable key-value store tree interface.
@@ -39,9 +44,17 @@ type KeyValueTree interface {
 	Insert(ctx context.Context, key, value []byte) error
 
 	// RemoveExisting removes a key from the tree and returns the previous value.
+	//
+	// If the removal fails in a way that the tree has become inconsistent,
+	// ErrInconsistent will be returned. In that case, subsequent calls to any
+	// tree method will also return ErrInconsistent.
 	RemoveExisting(ctx context.Context, key []byte) ([]byte, error)
 
 	// Remove removes a key from the tree.
+	//
+	// If the removal fails in a way that the tree has become inconsistent,
+	// ErrInconsistent will be returned. In that case, subsequent calls to any
+	// tree method will also return ErrInconsistent.
 	Remove(ctx context.Context, key []byte) error
 }
 

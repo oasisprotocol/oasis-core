@@ -3,23 +3,56 @@ use anyhow::Result;
 use crate::storage::mkvs::{
     cache::Cache,
     tree::{
-        Depth, Key, KeyTrait, NodeBox, NodeKind, NodePointer, NodePtrRef, NodeRef, Tree, Value,
+        Depth, Key, KeyTrait, NodeBox, NodeKind, NodePointer, NodePtrRef, NodeRef, Tree, TreeError,
+        Value,
     },
 };
 
 use super::lookup::FetcherSyncGet;
 
+/// Error returned by a failed removal.
+struct RemoveError {
+    /// Whether the in-memory tree has already been modified before the error occurred.
+    changed: bool,
+    error: anyhow::Error,
+}
+
+impl From<anyhow::Error> for RemoveError {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            changed: false,
+            error,
+        }
+    }
+}
+
 impl Tree {
     /// Remove entry with given key, returning the value at the key if the key was previously
     /// in the database.
+    ///
+    /// In case the removal fails after it has already modified the tree, the tree becomes unusable
+    /// and all subsequent operations fail.
     pub fn remove(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.check_usable()?;
+
         let boxed_key = key.to_vec();
         let pending_root = self.cache.borrow().get_pending_root();
 
         // Remember where the path from root to target node ends (will end).
         self.cache.borrow_mut().mark_position();
 
-        let (new_root, _, old_val) = self._remove(pending_root, 0, &boxed_key)?;
+        let (new_root, _, old_val) = match self._remove(pending_root, 0, &boxed_key) {
+            Ok(result) => result,
+            Err(RemoveError {
+                changed: true,
+                error,
+            }) => {
+                // The removal failed after it has already modified the in-memory tree.
+                self.inconsistent = true;
+                return Err(error.context(TreeError::Inconsistent));
+            }
+            Err(RemoveError { error, .. }) => return Err(error),
+        };
         self.cache.borrow_mut().set_pending_root(new_root);
 
         Ok(old_val)
@@ -30,7 +63,7 @@ impl Tree {
         ptr: NodePtrRef,
         bit_depth: Depth,
         key: &Key,
-    ) -> Result<(NodePtrRef, bool, Option<Value>)> {
+    ) -> Result<(NodePtrRef, bool, Option<Value>), RemoveError> {
         let node_ref = self
             .cache
             .borrow_mut()
@@ -81,15 +114,26 @@ impl Tree {
 
                     // Fetch and check the remaining children.
                     // NOTE: The leaf node is always included with the internal node.
-                    remaining_leaf = n.leaf_node.borrow().node.clone();
+                    let leaf_ptr = n.leaf_node.borrow();
+                    if !leaf_ptr.is_null() && leaf_ptr.node.is_none() {
+                        // Never treat an existing leaf as removed.
+                        return Err(RemoveError {
+                            changed,
+                            error: TreeError::LeafNodeMissing.into(),
+                        });
+                    }
+                    remaining_leaf = leaf_ptr.node.clone();
+                    drop(leaf_ptr);
                     remaining_left = self
                         .cache
                         .borrow_mut()
-                        .deref_node_ptr(n.left.clone(), Some(FetcherSyncGet::new(key, true)))?;
+                        .deref_node_ptr(n.left.clone(), Some(FetcherSyncGet::new(key, true)))
+                        .map_err(|error| RemoveError { changed, error })?;
                     remaining_right = self
                         .cache
                         .borrow_mut()
-                        .deref_node_ptr(n.right.clone(), Some(FetcherSyncGet::new(key, true)))?;
+                        .deref_node_ptr(n.right.clone(), Some(FetcherSyncGet::new(key, true)))
+                        .map_err(|error| RemoveError { changed, error })?;
                 } else {
                     unreachable!("node kind is Internal");
                 }

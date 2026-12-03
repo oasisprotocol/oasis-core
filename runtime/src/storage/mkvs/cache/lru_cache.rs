@@ -11,7 +11,7 @@ use crate::storage::mkvs::{
     sync::{merge_verified_subtree, ProofVerifier, ReadSync},
     tree::{
         Depth, InternalNode, Key, LeafNode, NodeBox, NodeKind, NodePointer, NodePtrRef, NodeRef,
-        Root, RootType, Value,
+        Root, RootType, TreeError, Value,
     },
 };
 
@@ -417,6 +417,10 @@ impl Cache for LRUCache {
             };
 
             if refetch {
+                if !ptr.clean {
+                    // Re-fetching a dirty node would discard local modifications.
+                    return Err(TreeError::LeafNodeMissing.into());
+                }
                 drop(ptr);
                 self.remove_node(ptr_ref.clone());
             } else {

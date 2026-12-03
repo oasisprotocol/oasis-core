@@ -15,8 +15,8 @@ func (t *tree) SyncIterate(ctx context.Context, request *syncer.IterateRequest) 
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return nil, ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return nil, err
 	}
 	if !request.Tree.Root.Equal(&t.cache.syncRoot) {
 		return nil, syncer.ErrInvalidRoot
@@ -103,6 +103,8 @@ type Iterator interface {
 	// Value returns the value under the iterator.
 	Value() []byte
 	// GetProof builds a proof for all items iterated over by the iterator.
+	//
+	// In case iteration failed, the iteration error is returned instead.
 	//
 	// You must initialize the iterator with a WithProof option, otherwise
 	// calling this method will panic.
@@ -202,6 +204,10 @@ func (it *treeIterator) Seek(key node.Key) {
 	if it.err != nil {
 		return
 	}
+	if err := it.tree.checkUsable(); err != nil {
+		it.setError(err)
+		return
+	}
 
 	it.reset()
 	err := it.doNext(it.tree.cache.pendingRoot, 0, node.Key{}, key, visitBefore)
@@ -213,6 +219,10 @@ func (it *treeIterator) Seek(key node.Key) {
 
 func (it *treeIterator) Next() {
 	if it.err != nil {
+		return
+	}
+	if err := it.tree.checkUsable(); err != nil {
+		it.setError(err)
 		return
 	}
 
@@ -363,6 +373,10 @@ func (it *treeIterator) Value() []byte {
 func (it *treeIterator) GetProof() (*syncer.Proof, error) {
 	if it.proofBuilder == nil {
 		panic("iterator: called GetProof on an iterator without WithProof option")
+	}
+	if it.err != nil {
+		// The proof would not cover all items that should have been iterated over.
+		return nil, it.err
 	}
 	return it.proofBuilder.Build(it.ctx)
 }

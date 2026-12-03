@@ -81,6 +81,13 @@ func TestSerializationInternalNode(t *testing.T) {
 			require.Nil(t, decodedIntNode.Right.Node)
 		}
 	}
+
+	// Marshaling must fail if the leaf node is not available.
+	intNode.LeafNode = &Pointer{Clean: true, Hash: leafNode.Hash}
+	_, err = intNode.MarshalBinary()
+	require.Error(t, err, "MarshalBinary should fail without the leaf node")
+	_, err = intNode.CompactMarshalBinaryV0()
+	require.Error(t, err, "CompactMarshalBinaryV0 should fail without the leaf node")
 }
 
 func TestHashLeafNode(t *testing.T) {

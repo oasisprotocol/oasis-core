@@ -37,10 +37,13 @@ impl ReadSyncFetcher for FetcherSyncGet<'_> {
 impl Tree {
     /// Get an existing key.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.check_usable()?;
         self._get_top(key, false)
     }
 
     pub fn get_proof(&self, key: &[u8]) -> Result<Option<Proof>> {
+        self.check_usable()?;
+
         let boxed_key = key.to_vec();
         let pending_root = self.cache.borrow().get_pending_root();
 
@@ -58,6 +61,10 @@ impl Tree {
 
     /// Check if the key exists in the local cache.
     pub fn cache_contains_key(&self, key: &[u8]) -> bool {
+        if !self.check_usable().is_ok() {
+            return false;
+        }
+
         match self._get_top(key, true) {
             Ok(Some(_)) => true,
             Ok(None) => false,
