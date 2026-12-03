@@ -23,6 +23,9 @@ type tree struct {
 	// in-memory tree and should be marked for garbage collection if this
 	// tree is committed to the node database.
 	pendingRemovedNodes []*node.Pointer
+	// inconsistent is set when an operation failed after it has already
+	// modified the in-memory tree. Such a tree can no longer be used.
+	inconsistent error
 }
 
 type pendingEntry struct {
@@ -105,6 +108,14 @@ func (t *tree) NewIterator(ctx context.Context, options ...IteratorOption) Itera
 
 // Implements Tree.
 func (t *tree) ApplyWriteLog(ctx context.Context, wl writelog.Iterator) error {
+	// Check usability upfront as otherwise applying an empty write log would succeed.
+	t.cache.Lock()
+	err := t.checkUsable()
+	t.cache.Unlock()
+	if err != nil {
+		return err
+	}
+
 	for {
 		// Fetch next entry from write log iterator.
 		more, err := wl.Next()
@@ -130,6 +141,16 @@ func (t *tree) ApplyWriteLog(ctx context.Context, wl writelog.Iterator) error {
 		}
 	}
 	return nil
+}
+
+// checkUsable returns an error in case the tree can no longer be used.
+//
+// The caller must ensure that the tree is not concurrently modified.
+func (t *tree) checkUsable() error {
+	if t.cache.isClosed() {
+		return ErrClosed
+	}
+	return t.inconsistent
 }
 
 // Implements Tree.

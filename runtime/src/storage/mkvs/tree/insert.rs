@@ -12,6 +12,8 @@ use super::lookup::FetcherSyncGet;
 impl Tree {
     /// Insert a key/value pair into the tree.
     pub fn insert(&mut self, key: &[u8], value: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.check_usable()?;
+
         let pending_root = self.cache.borrow().get_pending_root();
         let boxed_key = key.to_vec();
         let boxed_val = value.to_vec();
@@ -203,6 +205,11 @@ impl Tree {
                     } else if n.key.bit_length() - bit_depth == cp_len {
                         // Label is a prefix of the inserted key.
                         leaf_node = ptr;
+                        // The leaf is now cached together with the new internal node, so it must
+                        // no longer be eligible for eviction on its own.
+                        self.cache
+                            .borrow_mut()
+                            .rollback_node(leaf_node.clone(), NodeKind::Leaf);
                         if key_remainder.get_bit(cp_len) {
                             left = NodePointer::null_ptr();
                             right = new_leaf;

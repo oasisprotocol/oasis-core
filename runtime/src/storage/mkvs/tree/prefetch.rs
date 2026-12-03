@@ -35,6 +35,8 @@ impl ReadSyncFetcher for FetcherSyncGetPrefixes<'_> {
 impl Tree {
     /// Populate the in-memory tree with nodes for keys starting with given prefixes.
     pub fn prefetch_prefixes(&self, prefixes: &[Prefix], limit: u16) -> Result<()> {
+        self.check_usable()?;
+
         let pending_root = self.cache.borrow().get_pending_root();
         self.cache
             .borrow_mut()

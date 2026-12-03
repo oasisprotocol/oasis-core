@@ -16,8 +16,8 @@ func (t *tree) Get(ctx context.Context, key []byte) ([]byte, error) {
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return nil, ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return nil, err
 	}
 
 	// If the key has been modified locally, no need to perform any lookups.
@@ -38,8 +38,8 @@ func (t *tree) SyncGet(ctx context.Context, request *syncer.GetRequest) (*syncer
 	t.cache.Lock()
 	defer t.cache.Unlock()
 
-	if t.cache.isClosed() {
-		return nil, ErrClosed
+	if err := t.checkUsable(); err != nil {
+		return nil, err
 	}
 	if !request.Tree.Root.Equal(&t.cache.syncRoot) {
 		return nil, syncer.ErrInvalidRoot

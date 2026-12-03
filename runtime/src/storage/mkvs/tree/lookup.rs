@@ -41,6 +41,8 @@ impl Tree {
     }
 
     pub fn get_proof(&self, key: &[u8]) -> Result<Option<Proof>> {
+        self.check_usable()?;
+
         let boxed_key = key.to_vec();
         let pending_root = self.cache.borrow().get_pending_root();
 
@@ -66,6 +68,8 @@ impl Tree {
     }
 
     fn _get_top(&self, key: &[u8], check_only: bool) -> Result<Option<Vec<u8>>> {
+        self.check_usable()?;
+
         let boxed_key = key.to_vec();
         let pending_root = self.cache.borrow().get_pending_root();
 
