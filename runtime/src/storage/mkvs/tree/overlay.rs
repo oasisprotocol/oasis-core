@@ -168,6 +168,15 @@ impl<'tree, T: mkvs::FallibleMKVS> OverlayTreeIterator<'tree, T> {
             self.inner.next();
         }
 
+        if self.inner.error().is_some() {
+            // The inner iterator failed, so it is not known which items it would have returned.
+            // Stop instead of only returning items from the overlay.
+            self.overlay_valid = false;
+            self.key = None;
+            self.value = None;
+            return;
+        }
+
         let i_key = self.inner.get_key();
         let o_item = self.overlay.peek();
         self.overlay_valid = o_item.is_some();
@@ -294,7 +303,9 @@ impl<T: mkvs::FallibleMKVS> mkvs::MKVS for OverlayTree<T> {
     }
 
     fn iter(&self) -> Box<dyn mkvs::Iterator + '_> {
-        Box::new(self.iter())
+        // As with the other infallible methods, panic on errors as callers can otherwise not
+        // distinguish a failed iteration from one that returned fewer items.
+        Box::new(PanickingIterator(self.iter()))
     }
 
     fn commit(&mut self, namespace: Namespace, version: u64) -> Result<(mkvs::WriteLog, Hash)> {
@@ -302,12 +313,120 @@ impl<T: mkvs::FallibleMKVS> mkvs::MKVS for OverlayTree<T> {
     }
 }
 
+/// An iterator wrapper that panics when the inner iterator fails.
+///
+/// The panic happens when the caller inspects the position that could not be reached, not when
+/// moving there, as standard iteration advances past the returned item before it is needed.
+struct PanickingIterator<I: mkvs::Iterator>(I);
+
+impl<I: mkvs::Iterator> PanickingIterator<I> {
+    fn check(&self) {
+        if let Some(err) = self.0.error() {
+            panic!("mkvs: iteration failed: {}", err);
+        }
+    }
+}
+
+impl<I: mkvs::Iterator> Iterator for PanickingIterator<I> {
+    type Item = (Vec<u8>, Vec<u8>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.check();
+        Iterator::next(&mut self.0)
+    }
+}
+
+impl<I: mkvs::Iterator> mkvs::Iterator for PanickingIterator<I> {
+    fn set_prefetch(&mut self, prefetch: usize) {
+        self.0.set_prefetch(prefetch)
+    }
+
+    fn is_valid(&self) -> bool {
+        self.check();
+        self.0.is_valid()
+    }
+
+    fn error(&self) -> &Option<Error> {
+        self.0.error()
+    }
+
+    fn rewind(&mut self) {
+        self.0.rewind();
+    }
+
+    fn seek(&mut self, key: &[u8]) {
+        self.0.seek(key);
+    }
+
+    fn get_key(&self) -> &Option<Key> {
+        self.check();
+        self.0.get_key()
+    }
+
+    fn get_value(&self) -> &Option<Vec<u8>> {
+        self.check();
+        self.0.get_value()
+    }
+
+    fn next(&mut self) {
+        mkvs::Iterator::next(&mut self.0);
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
     use crate::storage::mkvs::{
-        sync::NoopReadSyncer, tree::iterator::test::test_iterator_with, RootType, Tree,
+        sync::NoopReadSyncer,
+        tests::{tree_with_unavailable_right_subtree, unavailable_tree},
+        tree::iterator::test::test_iterator_with,
+        RootType, Tree, MKVS,
     };
+
+    #[test]
+    fn test_overlay_iterator_inner_error() {
+        // Directly add an item to the overlay as inserting would fail on the unavailable tree.
+        let mut overlay = OverlayTree::new(unavailable_tree());
+        overlay.overlay.insert(b"key".to_vec(), b"value".to_vec());
+        overlay.dirty.insert(b"key".to_vec());
+
+        // The iterator must not only return items from the overlay when the inner iterator fails.
+        let mut it = overlay.iter();
+        mkvs::Iterator::rewind(&mut it);
+        assert!(mkvs::Iterator::error(&it).is_some(), "iterator should fail");
+        assert!(!mkvs::Iterator::is_valid(&it), "iterator should be invalid");
+        assert_eq!(None, Iterator::next(&mut it));
+    }
+
+    #[test]
+    #[should_panic(expected = "mkvs: iteration failed")]
+    fn test_overlay_mkvs_iterator_panics_on_error() {
+        let overlay = OverlayTree::new(unavailable_tree());
+        let mut it = MKVS::iter(&overlay);
+        it.rewind();
+        it.is_valid();
+    }
+
+    #[test]
+    fn test_overlay_mkvs_iterator_successor_error() {
+        // The key [0x52] cannot be fetched.
+        let tree = tree_with_unavailable_right_subtree(&[&[0x51], &[0x52]]);
+        let overlay = OverlayTree::new(tree);
+        let mut it = MKVS::iter(&overlay);
+        it.rewind();
+
+        // The first item must be returned even though the item after it cannot be fetched.
+        assert_eq!(
+            Some((vec![0x51], b"value".to_vec())),
+            Iterator::next(&mut it)
+        );
+
+        // Requesting the next item must fail.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Iterator::next(&mut it);
+        }));
+        assert!(result.is_err(), "requesting the next item should panic");
+    }
 
     #[test]
     fn test_overlay() {
