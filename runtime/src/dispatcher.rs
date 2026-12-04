@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use anyhow::Result as AnyResult;
+use anyhow::{Context, Result as AnyResult};
 use rustc_hex::ToHex;
 use slog::{debug, error, info, warn, Logger};
 use tokio::sync::mpsc;
@@ -22,7 +22,9 @@ use crate::{
     consensus::{
         beacon::EpochTime,
         roothash::{self, ComputeResultsHeader, Header, COMPUTE_RESULTS_HEADER_SIGNATURE_CONTEXT},
-        state::keymanager::Status as KeyManagerStatus,
+        state::{
+            keymanager::Status as KeyManagerStatus, roothash::ImmutableState as RoothashState,
+        },
         verifier::Verifier,
         LightBlock,
     },
@@ -614,13 +616,26 @@ impl Dispatcher {
         io_root: Hash,
         state: TxDispatchState,
     ) -> Result<Body, Error> {
-        // Verify consensus state and runtime state root integrity before execution.
+        // Verify consensus state, runtime state root and round results integrity before execution.
         // TODO: Make this async.
         let consensus_state = block_on(state.consensus_verifier.verify(
             state.consensus_block.clone(),
             state.header.clone(),
             state.epoch,
         ))?;
+
+        let roothash_state = RoothashState::new(&consensus_state);
+        let round_results = roothash_state
+            .last_round_results(state.header.namespace)
+            .context("failed to fetch round results")?;
+        if round_results != state.round_results {
+            return Err(Error::new(
+                "dispatcher",
+                1,
+                "round results are inconsistent with last round",
+            ));
+        }
+
         // Ensure the runtime is still ready to process requests.
         protocol.ensure_initialized()?;
 
