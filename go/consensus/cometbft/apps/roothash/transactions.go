@@ -101,8 +101,8 @@ func (app *Application) executorCommit(
 		msgCtx := ctx.WithSimulation()
 		defer msgCtx.Close()
 
-		_, _ = app.processRuntimeMessages(msgCtx, rtState, msgs, isFeatureVersion261)
-		return nil
+		_, err := app.processRuntimeMessages(msgCtx, rtState, msgs, isFeatureVersion261)
+		return err
 	}
 
 	// Verify and add commitments to the pool.
