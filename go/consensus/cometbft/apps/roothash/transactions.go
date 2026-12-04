@@ -2,6 +2,7 @@ package roothash
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/oasisprotocol/oasis-core/go/common"
 	"github.com/oasisprotocol/oasis-core/go/common/crypto/signature"
@@ -100,8 +101,8 @@ func (app *Application) executorCommit(
 		msgCtx := ctx.WithSimulation()
 		defer msgCtx.Close()
 
-		_ = app.processRuntimeMessages(msgCtx, rtState, msgs)
-		return nil
+		_, err := app.processRuntimeMessages(msgCtx, rtState, msgs, isFeatureVersion261)
+		return err
 	}
 
 	// Verify and add commitments to the pool.
@@ -250,12 +251,37 @@ func (app *Application) submitEvidence(
 		return roothash.ErrRuntimeDoesNotSlash
 	}
 
+	isFeatureVersion261, err := features.IsFeatureVersion(ctx, migrations.Version261)
+	if err != nil {
+		return err
+	}
+
 	// Ensure evidence is not expired.
 	var round uint64
 	var pk signature.PublicKey
 	switch {
 	case evidence.EquivocationExecutor != nil:
 		commitA := evidence.EquivocationExecutor.CommitA
+
+		if isFeatureVersion261 {
+			if commitA.Header.Header.Round > rtState.LastBlock.Header.Round+1 {
+				ctx.Logger().Debug(
+					"Evidence: commitment equivocation evidence from the future",
+					"evidence", evidence.EquivocationExecutor,
+					"current_round", rtState.LastBlock.Header.Round,
+				)
+				return fmt.Errorf("%w: equivocation evidence expired", roothash.ErrInvalidEvidence)
+			}
+
+			if commitA.Header.Header.Round > math.MaxUint64-params.MaxEvidenceAge {
+				ctx.Logger().Debug(
+					"Evidence: commitment equivocation evidence round overflow",
+					"evidence", evidence.EquivocationExecutor,
+					"max_evidence_age", params.MaxEvidenceAge,
+				)
+				return fmt.Errorf("%w: equivocation evidence expired", roothash.ErrInvalidEvidence)
+			}
+		}
 
 		if commitA.Header.Header.Round+params.MaxEvidenceAge < rtState.LastBlock.Header.Round {
 			ctx.Logger().Debug(
@@ -271,10 +297,30 @@ func (app *Application) submitEvidence(
 	case evidence.EquivocationProposal != nil:
 		proposalA := evidence.EquivocationProposal.ProposalA
 
+		if isFeatureVersion261 {
+			if proposalA.Header.Round > rtState.LastBlock.Header.Round+1 {
+				ctx.Logger().Debug(
+					"Evidence: proposal equivocation evidence from the future",
+					"evidence", evidence.EquivocationProposal,
+					"current_round", rtState.LastBlock.Header.Round,
+				)
+				return fmt.Errorf("%w: equivocation evidence expired", roothash.ErrInvalidEvidence)
+			}
+
+			if proposalA.Header.Round > math.MaxUint64-params.MaxEvidenceAge {
+				ctx.Logger().Debug(
+					"Evidence: proposal equivocation evidence round overflow",
+					"evidence", evidence.EquivocationProposal,
+					"max_evidence_age", params.MaxEvidenceAge,
+				)
+				return fmt.Errorf("%w: equivocation evidence expired", roothash.ErrInvalidEvidence)
+			}
+		}
+
 		if proposalA.Header.Round+params.MaxEvidenceAge < rtState.LastBlock.Header.Round {
 			ctx.Logger().Debug(
 				"Evidence: proposal equivocation evidence expired",
-				"evidence", evidence.EquivocationExecutor,
+				"evidence", evidence.EquivocationProposal,
 				"current_round", rtState.LastBlock.Header.Round,
 				"max_evidence_age", params.MaxEvidenceAge,
 			)
@@ -299,6 +345,15 @@ func (app *Application) submitEvidence(
 	if b {
 		return roothash.ErrDuplicateEvidence
 	}
+
+	// Create a new transaction context and rollback in case we fail.
+	if isFeatureVersion261 {
+		ctx = ctx.NewTransaction()
+		defer ctx.Close()
+
+		state = roothashState.NewMutableState(ctx.State())
+	}
+
 	if err = state.SetEvidenceHash(ctx, rtState.Runtime.ID, round, evHash); err != nil {
 		return err
 	}
@@ -310,6 +365,10 @@ func (app *Application) submitEvidence(
 		&slash,
 	); err != nil {
 		return fmt.Errorf("error slashing runtime node: %w", err)
+	}
+
+	if isFeatureVersion261 {
+		ctx.Commit()
 	}
 
 	return nil

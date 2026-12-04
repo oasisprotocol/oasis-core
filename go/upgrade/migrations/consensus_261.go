@@ -21,6 +21,8 @@ import (
 //   - Removal of previous runtime owner on runtime update.
 //   - Changes to runtime message verification so that messages are verified before liveness
 //     statistics are updated.
+//   - A stricter equivocation evidence verification.
+//   - Fix gas accounting for consumed runtime messages.
 const Consensus261 = "consensus261"
 
 // Version261 is the Oasis Core 26.1 version.

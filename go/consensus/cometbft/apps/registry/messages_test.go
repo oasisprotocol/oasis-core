@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,7 +36,9 @@ func TestChangeParameters(t *testing.T) {
 
 	consensusState := consensusState.NewMutableState(ctx.State())
 	err = consensusState.SetConsensusParameters(ctx, &genesis.Parameters{
-		FeatureVersion: &version.Version{Major: 100},
+		FeatureVersion: &version.Version{
+			Major: math.MaxUint16,
+		},
 	})
 	require.NoError(t, err, "setting consensus parameters should succeed")
 

@@ -25,7 +25,8 @@ func (app *Application) tryFinalizeRounds(
 ) error {
 	for _, runtimeID := range roothashApi.RuntimesToFinalize(ctx) {
 		if err := app.tryFinalizeRound(ctx, runtimeID, false); err != nil {
-			ctx.Logger().Error("failed to finalize block",
+			ctx.Logger().Error(
+				"failed to finalize block",
 				"err", err,
 			)
 			return err
@@ -82,7 +83,8 @@ func (app *Application) tryFinalizeRoundInsideTx( //nolint: gocyclo
 	sc, err := pool.ProcessCommitments(rtState.Committee, rtState.Runtime.Executor.AllowedStragglers, timeout)
 	switch err {
 	case commitment.ErrDiscrepancyDetected:
-		ctx.Logger().Warn("executor discrepancy detected",
+		ctx.Logger().Warn(
+			"executor discrepancy detected",
 			"runtime_id", rtState.Runtime.ID,
 			"round", round,
 			"rank", rtState.CommitmentPool.HighestRank,
@@ -120,7 +122,8 @@ func (app *Application) tryFinalizeRoundInsideTx( //nolint: gocyclo
 		// The round has been finalized.
 	case commitment.ErrStillWaiting:
 		// Need more commits.
-		ctx.Logger().Debug("insufficient commitments for finality, waiting",
+		ctx.Logger().Debug(
+			"insufficient commitments for finality, waiting",
 			"runtime_id", rtState.Runtime.ID,
 			"round", round,
 		)
@@ -160,11 +163,12 @@ func (app *Application) tryFinalizeRoundInsideTx( //nolint: gocyclo
 		if err = app.removeRuntimeMessages(ctx, state, rtState.Runtime.ID, msgs, round); err != nil {
 			return err
 		}
-		msgEvents = app.processRuntimeMessages(ctx, rtState, sc.Commitment.Messages)
+		msgEvents, _ = app.processRuntimeMessages(ctx, rtState, sc.Commitment.Messages, isFeatureVersion261)
 	}
 
 	// The round has been finalized.
-	ctx.Logger().Debug("finalized round",
+	ctx.Logger().Debug(
+		"finalized round",
 		"runtime_id", rtState.Runtime.ID,
 		"round", round,
 		"rank", pool.HighestRank,
@@ -203,7 +207,7 @@ func (app *Application) tryFinalizeRoundInsideTx( //nolint: gocyclo
 		if err = app.removeRuntimeMessages(ctx, state, rtState.Runtime.ID, msgs, round); err != nil {
 			return err
 		}
-		msgEvents = app.processRuntimeMessages(ctx, rtState, sc.Commitment.Messages)
+		msgEvents, _ = app.processRuntimeMessages(ctx, rtState, sc.Commitment.Messages, isFeatureVersion261)
 	}
 
 	// Compute good and bad entities.
@@ -237,12 +241,14 @@ func (app *Application) tryFinalizeRoundInsideTx( //nolint: gocyclo
 		case nil:
 		case registry.ErrNoSuchNode:
 			// This should never happen as nodes cannot disappear mid-epoch.
-			ctx.Logger().Error("runtime node not found by commitment signature public key",
+			ctx.Logger().Error(
+				"runtime node not found by commitment signature public key",
 				"public_key", n.PublicKey,
 			)
 			continue
 		default:
-			ctx.Logger().Error("failed to get runtime node by commitment signature public key",
+			ctx.Logger().Error(
+				"failed to get runtime node by commitment signature public key",
 				"public_key", n.PublicKey,
 				"err", err,
 			)
@@ -262,7 +268,8 @@ func (app *Application) tryFinalizeRoundInsideTx( //nolint: gocyclo
 	// If there was a discrepancy, slash entities for incorrect results if configured.
 	switch rtState.CommitmentPool.Discrepancy {
 	case true:
-		ctx.Logger().Debug("executor pool discrepancy",
+		ctx.Logger().Debug(
+			"executor pool discrepancy",
 			"runtime_id", rtState.Runtime.ID,
 			"round", round,
 			"slashing", rtState.Runtime.Staking.Slashing,
@@ -324,7 +331,8 @@ func (app *Application) finalizeBlock(ctx *tmapi.Context, rtState *roothash.Runt
 	}
 
 	// Emit event.
-	ctx.Logger().Debug("new runtime block",
+	ctx.Logger().Debug(
+		"new runtime block",
 		"runtime_id", rtState.Runtime.ID,
 		"height", ctx.CurrentHeight(),
 		"round", blk.Header.Round,
@@ -360,7 +368,8 @@ func (app *Application) failRound(
 ) error {
 	round := rtState.LastBlock.Header.Round + 1
 
-	ctx.Logger().Debug("round failed",
+	ctx.Logger().Debug(
+		"round failed",
 		"runtime_id", rtState.Runtime.ID,
 		"round", round,
 		"err", err,
