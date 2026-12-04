@@ -101,7 +101,7 @@ func (app *Application) executorCommit(
 		msgCtx := ctx.WithSimulation()
 		defer msgCtx.Close()
 
-		_ = app.processRuntimeMessages(msgCtx, rtState, msgs)
+		_, _ = app.processRuntimeMessages(msgCtx, rtState, msgs, isFeatureVersion261)
 		return nil
 	}
 

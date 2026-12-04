@@ -43,7 +43,8 @@ func verifyRuntimeMessages(
 	h *hash.Hash,
 ) error {
 	if inMsgsHash := message.InMessagesHash(msgs); !inMsgsHash.Equal(h) {
-		ctx.Logger().Debug("failed to verify incoming messages hash",
+		ctx.Logger().Debug(
+			"failed to verify incoming messages hash",
 			"in_msgs_hash", inMsgsHash,
 			"ec_in_msgs_hash", *h,
 		)
@@ -108,7 +109,8 @@ func (app *Application) processRuntimeMessages(
 	ctx *tmapi.Context,
 	rtState *roothash.RuntimeState,
 	msgs []message.Message,
-) []*roothash.MessageEvent {
+	isFeatureVersion261 bool,
+) ([]*roothash.MessageEvent, error) {
 	ctx = ctx.WithCallerAddress(staking.NewRuntimeAddress(rtState.Runtime.ID))
 	defer ctx.Close()
 
@@ -125,7 +127,8 @@ func (app *Application) processRuntimeMessages(
 
 	var events []*roothash.MessageEvent
 	for i, msg := range msgs {
-		ctx.Logger().Debug("dispatching runtime message",
+		ctx.Logger().Debug(
+			"dispatching runtime message",
 			"index", i,
 			"body", msg,
 		)
@@ -156,11 +159,18 @@ func (app *Application) processRuntimeMessages(
 			err = roothash.ErrInvalidArgument
 		}
 		if err != nil {
-			ctx.Logger().Warn("failed to process runtime message",
+			ctx.Logger().Warn(
+				"failed to process runtime message",
 				"err", err,
 				"runtime_id", rtState.Runtime.ID,
 				"msg_index", i,
 			)
+		}
+
+		if isFeatureVersion261 {
+			if errors.Is(err, api.ErrGasOverflow) || errors.Is(err, api.ErrOutOfGas) {
+				return nil, err
+			}
 		}
 
 		// Make sure somebody actually handled the message, otherwise treat as unsupported.
@@ -176,13 +186,14 @@ func (app *Application) processRuntimeMessages(
 			Result: cbor.Marshal(result),
 		})
 	}
-	return events
+	return events, nil
 }
 
 func (app *Application) doBeforeSchedule(ctx *tmapi.Context, msg any) (any, error) {
 	epoch := msg.(beacon.EpochTime)
 
-	ctx.Logger().Debug("processing liveness statistics before scheduling",
+	ctx.Logger().Debug(
+		"processing liveness statistics before scheduling",
 		"epoch", epoch,
 	)
 
