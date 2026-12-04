@@ -345,6 +345,15 @@ func (app *Application) submitEvidence(
 	if b {
 		return roothash.ErrDuplicateEvidence
 	}
+
+	// Create a new transaction context and rollback in case we fail.
+	if isFeatureVersion261 {
+		ctx = ctx.NewTransaction()
+		defer ctx.Close()
+
+		state = roothashState.NewMutableState(ctx.State())
+	}
+
 	if err = state.SetEvidenceHash(ctx, rtState.Runtime.ID, round, evHash); err != nil {
 		return err
 	}
@@ -356,6 +365,10 @@ func (app *Application) submitEvidence(
 		&slash,
 	); err != nil {
 		return fmt.Errorf("error slashing runtime node: %w", err)
+	}
+
+	if isFeatureVersion261 {
+		ctx.Commit()
 	}
 
 	return nil
