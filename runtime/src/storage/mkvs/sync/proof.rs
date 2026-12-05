@@ -18,9 +18,12 @@ const PROOF_ENTRY_FULL: u8 = 0x01;
 /// Proof entry type for subtree hashes.
 const PROOF_ENTRY_HASH: u8 = 0x02;
 
-// Min and max supported proof versions.
+/// Min supported proof version.
 const MIN_PROOF_VERSION: u16 = 0;
+/// Max supported proof version.
 const MAX_PROOF_VERSION: u16 = 1;
+/// Maximum depth of a proof.
+const MAX_PROOF_DEPTH: usize = 128;
 
 /// A raw proof entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq, cbor::Encode, cbor::Decode, Arbitrary)]
@@ -232,7 +235,7 @@ impl ProofVerifier {
             return Err(anyhow!("verifier: empty proof"));
         }
 
-        let (idx, root_node) = Self::_verify_proof(proof, 0)?;
+        let (idx, root_node) = Self::_verify_proof(proof, 0, 0)?;
         // Make sure that all of the entries in the proof have been used. The returned index should
         // point to just beyond the last element.
         if idx != proof.entries.len() {
@@ -250,10 +253,14 @@ impl ProofVerifier {
         Ok(root_node)
     }
 
-    fn _verify_proof(proof: &Proof, idx: usize) -> Result<(usize, NodePtrRef)> {
+    fn _verify_proof(proof: &Proof, idx: usize, depth: usize) -> Result<(usize, NodePtrRef)> {
         if idx >= proof.entries.len() {
             return Err(anyhow!("verifier: malformed proof"));
         }
+        if depth > MAX_PROOF_DEPTH {
+            return Err(anyhow!("verifier: max proof depth exceeded"));
+        }
+
         let entry = match &proof.entries[idx] {
             Some(entry) => entry.as_ref(),
             None => return Ok((idx + 1, NodePointer::null_ptr())),
@@ -277,7 +284,7 @@ impl ProofVerifier {
                         }
                         1 => {
                             // In proof version 1, leaf nodes are included separately as children.
-                            (pos, nd.leaf_node) = Self::_verify_proof(proof, pos)?;
+                            (pos, nd.leaf_node) = Self::_verify_proof(proof, pos, depth + 1)?;
                         }
                         _ => {
                             // Should not happen, checked in verify_proof.
@@ -286,9 +293,9 @@ impl ProofVerifier {
                     }
 
                     // Left.
-                    (pos, nd.left) = Self::_verify_proof(proof, pos)?;
+                    (pos, nd.left) = Self::_verify_proof(proof, pos, depth + 1)?;
                     // Right.
-                    (pos, nd.right) = Self::_verify_proof(proof, pos)?;
+                    (pos, nd.right) = Self::_verify_proof(proof, pos, depth + 1)?;
 
                     // Recompute hash as hashes were not recomputed for compact encoding.
                     nd.update_hash();
