@@ -72,7 +72,7 @@ impl<T: ImmutableMKVS> ImmutableState<'_, T> {
             Ok(Some(b)) => {
                 cbor::from_slice(&b).map_err(|err| StateError::Unavailable(anyhow!(err)).into())
             }
-            Ok(None) => Err(Error::InvalidRuntime(id)),
+            Ok(None) => Ok(RoundResults::default()),
             Err(err) => Err(StateError::Unavailable(anyhow!(err)).into()),
         }
     }
