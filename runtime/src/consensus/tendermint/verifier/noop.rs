@@ -59,6 +59,46 @@ impl NopVerifier {
             _ => Err(Error::VerificationFailed(anyhow!("bad response from host"))),
         }
     }
+
+    /// Fetch state root from block metadata transaction.
+    async fn state_root_from_metadata(&self, height: u64) -> Result<Root, Error> {
+        // Ask the host for block metadata transaction.
+        let result = self
+            .protocol
+            .call_host_async(Body::HostFetchBlockMetadataTxRequest { height })
+            .await
+            .map_err(|err| Error::StateRoot(err.into()))?;
+
+        // Extract proof from response.
+        let signed_tx = match result {
+            Body::HostFetchBlockMetadataTxResponse { signed_tx, .. } => signed_tx,
+            _ => return Err(Error::StateRoot(anyhow!("bad response from host"))),
+        };
+
+        // NOTE: This is a noop verifier so we do not verify the transaction or the proof.
+
+        let tx: Transaction = cbor::from_slice(signed_tx.blob.as_slice()).map_err(|err| {
+            Error::TransactionVerificationFailed(anyhow!("failed to decode transaction: {}", err))
+        })?;
+
+        if tx.method != METHOD_META {
+            return Err(Error::StateRoot(anyhow!("invalid method name")));
+        }
+
+        let meta: BlockMetadata = cbor::from_value(tx.body).map_err(|err| {
+            Error::StateRoot(anyhow!(
+                "failed to decode block metadata transaction: {}",
+                err
+            ))
+        })?;
+
+        Ok(Root {
+            namespace: Namespace::default(),
+            version: height,
+            root_type: RootType::State,
+            hash: meta.state_root,
+        })
+    }
 }
 
 #[allow(clippy::double_must_use)]
@@ -155,6 +195,15 @@ impl verifier::Verifier for NopVerifier {
     }
 
     async fn state_at(&self, height: u64) -> Result<ConsensusState, Error> {
+        let latest_height = self.latest_height().await?;
+        if height == latest_height + 1 {
+            let state_root = self.state_root_from_metadata(latest_height).await?;
+            return Ok(ConsensusState::from_protocol(
+                self.protocol.clone(),
+                state_root.version + 1,
+                state_root,
+            ));
+        }
         let block = self.fetch_light_block(height).await?;
         self.unverified_state(block).await
     }
