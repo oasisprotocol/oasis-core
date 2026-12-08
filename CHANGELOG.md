@@ -12,6 +12,39 @@ The format is inspired by [Keep a Changelog].
 
 <!-- TOWNCRIER -->
 
+## 26.6 (2026-12-08)
+
+| Protocol          | Version   |
+|:------------------|:---------:|
+| Consensus         | 7.0.0     |
+| Runtime Host      | 5.1.0     |
+| Runtime Committee | 5.0.0     |
+
+### Bug Fixes
+
+- go/runtime/host/tdx: Escape more QEMU arguments
+  ([#6649](https://github.com/oasisprotocol/oasis-core/issues/6649))
+
+- storage/mkvs: Fix prefix leaf eviction in long-lived trees
+  ([#6665](https://github.com/oasisprotocol/oasis-core/issues/6665))
+
+  Leaves of internal nodes could be evicted from the cache independently of
+  their internal node in trees that are reused across commits. Subsequent
+  operations could then drop live keys or whole subtrees. Such leaves are now
+  cached together with their internal node, and the tree returns an error
+  instead of treating a missing leaf as removed.
+
+- go/consensus/cometbft/apps/roothash: Fix gas accounting of messages
+  ([#6668](https://github.com/oasisprotocol/oasis-core/issues/6668))
+
+### Internal Changes
+
+- go: Bump curve25519-voi to v0.0.0-20261124131029-91a58be5f96f
+  ([#6656](https://github.com/oasisprotocol/oasis-core/issues/6656))
+
+- rust: Bump deoxysii from 0.2.4 to 0.2.5
+  ([#6657](https://github.com/oasisprotocol/oasis-core/issues/6657))
+
 ## 26.5 (2026-11-16)
 
 | Protocol          | Version   |

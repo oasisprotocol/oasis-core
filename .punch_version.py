@@ -1,3 +1,3 @@
 year = '26'
-minor = 5
+minor = 6
 micro = 0
