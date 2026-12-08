@@ -290,6 +290,9 @@ impl Verifier {
             Error::FreshnessVerificationFailed(anyhow!("failed to fetch freshness proof: {}", err))
         })?;
 
+        // No need to verify the host response height, as it is guaranteed to be sufficiently
+        // recent by the randomness of the nonce.
+
         // Verify the transaction and the proof.
         let tx = self.verify_transaction(cache, instance, &stwp.signed_tx, &stwp.proof)?;
 

@@ -117,6 +117,12 @@ impl Io {
             _ => return Err(IoError::rpc(RpcError::server("bad response".to_string()))),
         };
 
+        if proof.height != height {
+            return Err(IoError::rpc(RpcError::server(
+                "invalid proof height".to_string(),
+            )));
+        }
+
         Ok(SignedTransactionWithProof { signed_tx, proof })
     }
 }
