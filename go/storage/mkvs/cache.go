@@ -477,6 +477,14 @@ func (c *cache) remoteSync(ctx context.Context, ptr *node.Pointer, fetcher readS
 		return err
 	}
 
+	if !dstPtr.IsClean() && ptr.IsClean() {
+		// The proof is anchored at the sync root, but the pending root has local modifications,
+		// so the tree above the requested node may no longer match the proof. As the requested
+		// node is clean, merge only its subtree instead.
+		dstPtr = ptr
+		subtree = findNode(subtree, ptr.Hash)
+	}
+
 	// Merge resulting nodes.
 	var commitNode func(*node.Pointer) error
 	commitNode = func(p *node.Pointer) error {
@@ -513,5 +521,26 @@ func (c *cache) remoteSync(ctx context.Context, ptr *node.Pointer, fetcher readS
 		return err
 	}
 
+	return nil
+}
+
+// findNode returns the pointer to the node with the given hash in the given subtree, or nil if
+// the node is not available in the subtree.
+func findNode(ptr *node.Pointer, h hash.Hash) *node.Pointer {
+	if ptr == nil || ptr.Node == nil {
+		return nil
+	}
+	if ptr.Hash.Equal(&h) {
+		return ptr
+	}
+	n, ok := ptr.Node.(*node.InternalNode)
+	if !ok {
+		return nil
+	}
+	for _, child := range []*node.Pointer{n.LeafNode, n.Left, n.Right} {
+		if found := findNode(child, h); found != nil {
+			return found
+		}
+	}
 	return nil
 }

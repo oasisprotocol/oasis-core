@@ -463,24 +463,30 @@ func (it *treeIterator) doNext(ptr *node.Pointer, bitDepth node.Depth, path, key
 		}
 
 		// Check if the key diverges from the current path. In this case all keys in this subtree are
-		// either smaller than the key, so the subtree can be skipped, or larger than the key, so we
-		// need to take the first value.
-		var takeFirst bool
+		// smaller than the key, so the subtree can be skipped.
 		cpLength, err := key.CommonPrefixLen(keyBitLength, newPath, newBitDepth)
 		if err != nil {
 			return err
 		}
-		if cpLength < min(keyBitLength, newBitDepth) {
-			if key.MustGetBit(cpLength) {
-				return nil
+		if cpLength < min(keyBitLength, newBitDepth) && key.MustGetBit(cpLength) {
+			return nil
+		}
+		if cpLength < newBitDepth {
+			// Otherwise, if the key does not follow the whole path, all keys in this subtree are
+			// larger than the key, so we need to take the first value. Continue with the path as the
+			// key, which all keys in this subtree are at least as large as. This makes the key select
+			// the path to any node that needs to be fetched, so that the remote syncer includes the
+			// node even when the tree above it has local modifications.
+			key, _ = newPath.MustSplit(newBitDepth, newBitDepth)
+			if keyBitLength, err = key.BitLength(); err != nil {
+				return err
 			}
-			takeFirst = true
 		}
 		keyNotLonger := keyBitLength <= newBitDepth
 
 		switch state {
 		case visitBefore:
-			if keyNotLonger || takeFirst {
+			if keyNotLonger {
 				// Try leaf first, since it is lexicographically smallest.
 				if ok, err := tryNext(n.LeafNode, key, visitAt); ok || err != nil {
 					return err
@@ -495,7 +501,7 @@ func (it *treeIterator) doNext(ptr *node.Pointer, bitDepth node.Depth, path, key
 				}
 			}
 
-			if !key.MustGetBit(newBitDepth) || takeFirst {
+			if !key.MustGetBit(newBitDepth) {
 				if ok, err := tryNext(n.Left, key, visitAtLeft); ok || err != nil {
 					return err
 				}

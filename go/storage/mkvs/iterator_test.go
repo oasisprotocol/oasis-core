@@ -501,6 +501,139 @@ func TestIteratorSeekRandom(t *testing.T) {
 	}
 }
 
+func TestIteratorRemoteModified(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name     string
+		keys     []string
+		cached   string
+		removed  string
+		seek     string
+		expected []string
+	}{
+		// Removing the key of the root's leaf keeps the root, but both of its children remain
+		// unresolved while the root is dirty.
+		{"RemovePrefixKey", []string{"a", "a\x00", "a\x80"}, "a", "a", "a\x00", []string{"a\x00", "a\x80"}},
+		// The seek key diverges from the path of a dirty internal node towards smaller keys.
+		{"RemovePrefixKeyDiverging", []string{"ab", "ab\x00", "ab\x80", "z"}, "ab", "ab", "a\x00\x80", []string{"ab\x00", "ab\x80", "z"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := New(nil, nil, node.RootTypeState)
+			defer host.Close()
+			for _, key := range tc.keys {
+				err := host.Insert(ctx, []byte(key), []byte("value"))
+				require.NoError(t, err, "Insert")
+			}
+			_, rootHash, err := host.Commit(ctx, testNs, 0)
+			require.NoError(t, err, "Commit")
+			root := node.Root{Namespace: testNs, Version: 0, Type: node.RootTypeState, Hash: rootHash}
+
+			remoteTree := NewWithRoot(host, nil, root)
+			defer remoteTree.Close()
+			_, err = remoteTree.Get(ctx, []byte(tc.cached))
+			require.NoError(t, err, "Get")
+			err = remoteTree.Remove(ctx, []byte(tc.removed))
+			require.NoError(t, err, "Remove")
+
+			// Iterating before committing needs to fetch the clean subtrees of the dirty root.
+			it := remoteTree.NewIterator(ctx)
+			defer it.Close()
+			var keys []string
+			for it.Seek([]byte(tc.seek)); it.Valid(); it.Next() {
+				keys = append(keys, string(it.Key()))
+			}
+			require.NoError(t, it.Err(), "iterator")
+			require.Equal(t, tc.expected, keys, "keys after seek")
+		})
+	}
+}
+
+func TestIteratorRemoteModifiedRandom(t *testing.T) {
+	ctx := context.Background()
+	rng := rand.New(rand.NewSource(1))
+
+	// Use short keys over a small alphabet so that many keys share prefixes or are prefixes of
+	// other keys, and seek keys over a larger alphabet so that they often diverge from the path
+	// within the label of an internal node.
+	randomKey := func(maxLen int, alphabet []byte) []byte {
+		key := make([]byte, rng.Intn(maxLen+1))
+		for i := range key {
+			key[i] = alphabet[rng.Intn(len(alphabet))]
+		}
+		return key
+	}
+	keyAlphabet := []byte{0x00, 0x0f, 0x80, 0xf0, 0xff}
+	seekAlphabet := []byte{0x00, 0x01, 0x0f, 0x10, 0x7f, 0x80, 0x81, 0xf0, 0xf1, 0xff}
+
+	for round := 0; round < 200; round++ {
+		func() {
+			host := New(nil, nil, node.RootTypeState)
+			defer host.Close()
+			keySet := make(map[string]struct{})
+			for i := 0; i < 100; i++ {
+				key := randomKey(4, keyAlphabet)
+				keySet[string(key)] = struct{}{}
+				err := host.Insert(ctx, key, []byte("value"))
+				require.NoError(t, err, "Insert")
+			}
+			_, rootHash, err := host.Commit(ctx, testNs, 0)
+			require.NoError(t, err, "Commit")
+			root := node.Root{Namespace: testNs, Version: 0, Type: node.RootTypeState, Hash: rootHash}
+
+			// Modify a remote tree without committing, using a small leaf cache so that leaves that
+			// are not part of the modified paths get evicted.
+			remoteTree := NewWithRoot(host, nil, root, Capacity(0, 64))
+			defer remoteTree.Close()
+			for i := 0; i < 1+rng.Intn(40); i++ {
+				key := randomKey(4, keyAlphabet)
+				switch op := rng.Intn(3); {
+				case op == 2:
+					err = remoteTree.Insert(ctx, key, []byte("value"))
+					require.NoError(t, err, "Insert")
+					keySet[string(key)] = struct{}{}
+				case len(keySet) > 0:
+					// Only look up and remove existing keys.
+					keys := make([]string, 0, len(keySet))
+					for key := range keySet {
+						keys = append(keys, key)
+					}
+					sort.Strings(keys)
+					key = []byte(keys[rng.Intn(len(keys))])
+					if op == 0 {
+						_, err = remoteTree.Get(ctx, key)
+						require.NoError(t, err, "Get")
+						break
+					}
+					err = remoteTree.Remove(ctx, key)
+					require.NoError(t, err, "Remove")
+					delete(keySet, string(key))
+				}
+			}
+			keys := make([]string, 0, len(keySet))
+			for key := range keySet {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+
+			for i := 0; i < 20; i++ {
+				seek := randomKey(5, seekAlphabet)
+				it := remoteTree.NewIterator(ctx, IteratorPrefetch([]uint16{0, 3}[rng.Intn(2)]))
+				it.Seek(seek)
+				for idx := sort.SearchStrings(keys, string(seek)); idx < len(keys); idx++ {
+					require.NoError(t, it.Err(), "iterator after seek %X in round %d", seek, round)
+					require.True(t, it.Valid(), "iterator should be valid after seek %X in round %d", seek, round)
+					require.Equal(t, keys[idx], string(it.Key()), "key after seek %X in round %d", seek, round)
+					it.Next()
+				}
+				require.NoError(t, it.Err(), "iterator after seek %X in round %d", seek, round)
+				require.False(t, it.Valid(), "iterator should be exhausted after seek %X in round %d", seek, round)
+				it.Close()
+			}
+		}()
+	}
+}
+
 func testIterator(t *testing.T, items writelog.WriteLog, it Iterator, tests []testCase) {
 	// Iterate through the whole tree.
 	var idx int

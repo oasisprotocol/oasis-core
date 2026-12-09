@@ -234,6 +234,13 @@ impl Tree {
                                     self.cache
                                         .borrow_mut()
                                         .rollback_node(node_ptr.clone(), NodeKind::Internal);
+                                } else {
+                                    // The leaf moves closer to the root, where a remote syncer
+                                    // cannot locate it in the synced tree, so it must not be
+                                    // evicted until it is committed.
+                                    self.cache
+                                        .borrow_mut()
+                                        .rollback_node(node_ptr.clone(), NodeKind::Leaf);
                                 }
                             }
 
