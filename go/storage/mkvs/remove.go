@@ -219,6 +219,10 @@ func (t *tree) doRemove(
 			nodePtr.SetDirty()
 			// No longer eligible for eviction as it is dirty.
 			t.cache.rollbackNode(nodePtr)
+		case *node.LeafNode:
+			// The leaf moves closer to the root, where a remote syncer cannot locate it in the synced
+			// tree, so it must not be evicted until it is committed.
+			t.cache.rollbackNode(nodePtr)
 		}
 
 		t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr)
