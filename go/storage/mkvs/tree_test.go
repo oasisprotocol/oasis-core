@@ -817,6 +817,66 @@ func testSyncerInsert(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
 	require.Equal(t, 0, stats.SyncIterateCount, "SyncIterate count")
 }
 
+func testSyncerMissingKeyMergedLabel(t *testing.T, ndb db.NodeDB, _ NodeDBFactory) {
+	ctx := context.Background()
+	tree := New(nil, ndb, node.RootTypeState)
+	defer tree.Close()
+
+	for _, key := range []string{"a", "b1", "b2"} {
+		err := tree.Insert(ctx, []byte(key), []byte("value"))
+		require.NoError(t, err, "Insert")
+	}
+	_, rootHash, err := tree.Commit(ctx, testNs, 0)
+	require.NoError(t, err, "Commit")
+	root := node.Root{Namespace: testNs, Version: 0, Type: node.RootTypeState, Hash: rootHash}
+
+	reference := New(nil, nil, node.RootTypeState)
+	defer reference.Close()
+	for _, key := range []string{"b1", "b2"} {
+		err = reference.Insert(ctx, []byte(key), []byte("value"))
+		require.NoError(t, err, "Insert")
+	}
+	_, expectedRootHash, err := reference.Commit(ctx, testNs, 1)
+	require.NoError(t, err, "Commit")
+
+	for _, tc := range []struct {
+		name string
+		op   func(Tree) error
+	}{
+		{"Get", func(remoteTree Tree) error {
+			value, err := remoteTree.Get(ctx, []byte("a1"))
+			require.Nil(t, value, "Get")
+			return err
+		}},
+		{"Remove", func(remoteTree Tree) error {
+			return remoteTree.Remove(ctx, []byte("a1"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stats := syncer.NewStatsCollector(tree)
+			remoteTree := NewWithRoot(stats, nil, root)
+			defer remoteTree.Close()
+
+			// Removing "a" collapses the root into the internal node above "b1" and "b2", which
+			// merges their labels.
+			err := remoteTree.Remove(ctx, []byte("a"))
+			require.NoError(t, err, "Remove")
+			syncGetCount := stats.SyncGetCount
+
+			// The missing key diverges from the merged label, but its bits select "b1" below it.
+			// Following the key from the root of the synced tree leads to "a" instead, so the remote
+			// syncer cannot provide "b1".
+			err = tc.op(remoteTree)
+			require.NoError(t, err, tc.name)
+			require.Equal(t, syncGetCount, stats.SyncGetCount, "SyncGet count")
+
+			_, rootHash, err := remoteTree.Commit(ctx, testNs, 1)
+			require.NoError(t, err, "Commit")
+			require.Equal(t, expectedRootHash, rootHash, "root hash")
+		})
+	}
+}
+
 func testSyncerNilNodes(t *testing.T, _ db.NodeDB, _ NodeDBFactory) {
 	var err error
 
@@ -2801,6 +2861,7 @@ func testBackend(
 		{"SyncerRemove", testSyncerRemove},
 		{"SyncerRemoveSparse", testSyncerRemoveSparse},
 		{"SyncerInsert", testSyncerInsert},
+		{"SyncerMissingKeyMergedLabel", testSyncerMissingKeyMergedLabel},
 		{"SyncerNilNodes", testSyncerNilNodes},
 		{"SyncerPrefetchPrefixes", testSyncerPrefetchPrefixes},
 		{"ValueEviction", testValueEviction},

@@ -119,6 +119,19 @@ func (t *tree) doRemove(
 		// needed.
 		bitLength := bitDepth + n.LabelBitLength
 
+		// A key that does not continue with the label of a node with local modifications is not
+		// stored in this subtree, and a remote syncer may not be able to locate its children with the
+		// key (see doGet).
+		if !n.Clean {
+			follows, err := key.HasPrefixAt(keyBitLength, bitDepth, n.Label, n.LabelBitLength)
+			if err != nil {
+				return nil, false, nil, err
+			}
+			if !follows {
+				return ptr, false, nil, nil
+			}
+		}
+
 		var child **node.Pointer
 		switch {
 		case keyBitLength < bitLength:

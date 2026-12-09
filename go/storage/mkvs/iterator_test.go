@@ -587,27 +587,30 @@ func TestIteratorRemoteModifiedRandom(t *testing.T) {
 			defer remoteTree.Close()
 			for i := 0; i < 1+rng.Intn(40); i++ {
 				key := randomKey(4, keyAlphabet)
-				switch op := rng.Intn(3); {
-				case op == 2:
-					err = remoteTree.Insert(ctx, key, []byte("value"))
-					require.NoError(t, err, "Insert")
-					keySet[string(key)] = struct{}{}
-				case len(keySet) > 0:
-					// Only look up and remove existing keys.
+				if len(keySet) > 0 && rng.Intn(2) == 0 {
+					// Use an existing key.
 					keys := make([]string, 0, len(keySet))
 					for key := range keySet {
 						keys = append(keys, key)
 					}
 					sort.Strings(keys)
 					key = []byte(keys[rng.Intn(len(keys))])
-					if op == 0 {
-						_, err = remoteTree.Get(ctx, key)
-						require.NoError(t, err, "Get")
-						break
-					}
+				}
+				_, exists := keySet[string(key)]
+
+				switch rng.Intn(3) {
+				case 0:
+					value, err := remoteTree.Get(ctx, key)
+					require.NoError(t, err, "Get %X in round %d", key, round)
+					require.Equal(t, exists, value != nil, "Get %X in round %d", key, round)
+				case 1:
 					err = remoteTree.Remove(ctx, key)
-					require.NoError(t, err, "Remove")
+					require.NoError(t, err, "Remove %X in round %d", key, round)
 					delete(keySet, string(key))
+				case 2:
+					err = remoteTree.Insert(ctx, key, []byte("value"))
+					require.NoError(t, err, "Insert %X in round %d", key, round)
+					keySet[string(key)] = struct{}{}
 				}
 			}
 			keys := make([]string, 0, len(keySet))

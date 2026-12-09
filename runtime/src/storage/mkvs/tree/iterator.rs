@@ -836,23 +836,26 @@ pub(super) mod test {
                 .build(server.read_sync());
             let mut keys = host_keys.clone();
             for _ in 0..=rng.next(40) {
-                let op = rng.next(3);
-                if op == 2 {
-                    let key = rng.key(4, &key_alphabet);
-                    remote_tree.insert(&key, b"value").expect("insert");
-                    keys.insert(key);
-                    continue;
+                let mut key = rng.key(4, &key_alphabet);
+                if !keys.is_empty() && rng.next(2) == 0 {
+                    // Use an existing key.
+                    key = keys.iter().nth(rng.next(keys.len())).unwrap().clone();
                 }
-                // Only look up and remove existing keys.
-                if keys.is_empty() {
-                    continue;
-                }
-                let key = keys.iter().nth(rng.next(keys.len())).unwrap().clone();
-                if op == 0 {
-                    remote_tree.get(&key).expect("get");
-                } else {
-                    remote_tree.remove(&key).expect("remove");
-                    keys.remove(&key);
+                let exists = keys.contains(&key);
+
+                match rng.next(3) {
+                    0 => {
+                        let value = remote_tree.get(&key).expect("get");
+                        assert_eq!(exists, value.is_some(), "get {:?} in round {}", key, round);
+                    }
+                    1 => {
+                        remote_tree.remove(&key).expect("remove");
+                        keys.remove(&key);
+                    }
+                    _ => {
+                        remote_tree.insert(&key, b"value").expect("insert");
+                        keys.insert(key);
+                    }
                 }
             }
 
