@@ -96,6 +96,20 @@ impl Tree {
                     // needed.
                     let bit_length = bit_depth + n.label_bit_length;
 
+                    if !n.clean
+                        && !key.has_prefix_at(
+                            key.bit_length(),
+                            bit_depth,
+                            &n.label,
+                            n.label_bit_length,
+                        )
+                    {
+                        // A key that does not continue with the label of a node with local
+                        // modifications is not stored in this subtree, and a remote syncer may not
+                        // be able to locate its children with the key (see _get).
+                        return Ok((ptr, false, None));
+                    }
+
                     if key.bit_length() < bit_length {
                         // Lookup key is too short for the current n.Label, so it doesn't exist.
                         return Ok((ptr, false, None));

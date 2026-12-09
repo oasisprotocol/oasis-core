@@ -290,3 +290,38 @@ func (k Key) CommonPrefixLen(keyLen Depth, k2 Key, k2Len Depth) (Depth, error) {
 
 	return bitLength, nil
 }
+
+// HasPrefixAt returns true iff the bits of k starting at the given offset begin with prefix.
+//
+// Additionally, keyLen and prefixLen are key lengths in bits of k and prefix respectively. Unlike
+// splitting the key and computing the common prefix length, this does not allocate.
+func (k Key) HasPrefixAt(keyLen, offset Depth, prefix Key, prefixLen Depth) (bool, error) {
+	prefixBytes := prefixLen.ToBytes()
+	if keyLen.ToBytes() > len(k[:]) {
+		return false, ErrInvalidKeyLength
+	}
+	if prefixBytes > len(prefix[:]) {
+		return false, ErrInvalidKeyLength
+	}
+	if keyLen < offset || keyLen-offset < prefixLen {
+		return false, nil
+	}
+
+	// Compare the prefix with the key bits starting at the offset, one prefix byte at a time.
+	start, shift := int(offset/8), offset%8
+	for i := 0; i < prefixBytes; i++ {
+		b := k[start+i] << shift
+		if shift != 0 && start+i+1 < len(k) {
+			b |= k[start+i+1] >> (8 - shift)
+		}
+		diff := b ^ prefix[i]
+		if remaining := prefixLen - Depth(8*i); remaining < 8 {
+			// Ignore the bits after the end of the prefix.
+			diff &= 0xff << (8 - remaining)
+		}
+		if diff != 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}

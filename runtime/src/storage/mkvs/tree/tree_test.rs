@@ -631,6 +631,77 @@ fn test_syncer_remove_sparse() {
 }
 
 #[test]
+fn test_syncer_missing_key_merged_label() {
+    let server = ProtocolServer::new(None);
+
+    let mut tree = OverlayTree::new(
+        Tree::builder()
+            .with_capacity(0, 0)
+            .with_root_type(RootType::State)
+            .build(Box::new(NoopReadSyncer)),
+    );
+    for key in [&b"a"[..], b"b1", b"b2"] {
+        tree.insert(key, b"value").expect("insert");
+    }
+    let (write_log, hash) = tree.commit_both(Default::default(), 0).expect("commit");
+    server.apply(&write_log, hash, Default::default(), 0);
+
+    let mut reference = Tree::builder()
+        .with_capacity(0, 0)
+        .with_root_type(RootType::State)
+        .build(Box::new(NoopReadSyncer));
+    for key in [&b"b1"[..], b"b2"] {
+        reference.insert(key, b"value").expect("insert");
+    }
+    let expected_root = Tree::commit(&mut reference, Default::default(), 0).expect("commit");
+
+    for remove in [false, true] {
+        let stats = StatsCollector::new(server.read_sync());
+        let mut remote_tree = Tree::builder()
+            .with_capacity(0, 0)
+            .with_root(Root {
+                root_type: RootType::State,
+                hash,
+                ..Default::default()
+            })
+            .build(Box::new(stats));
+        let sync_get_count = |tree: &Tree| {
+            let cache = tree.cache.borrow();
+            let stats = cache
+                .get_read_syncer()
+                .as_any()
+                .downcast_ref::<StatsCollector>()
+                .expect("stats");
+            stats.sync_get_count
+        };
+
+        // Removing "a" collapses the root into the internal node above "b1" and "b2", which merges
+        // their labels.
+        remote_tree.remove(b"a").expect("remove");
+        let count = sync_get_count(&remote_tree);
+
+        // The missing key diverges from the merged label, but its bits select "b1" below it.
+        // Following the key from the root of the synced tree leads to "a" instead, so the remote
+        // syncer cannot provide "b1".
+        let value = if remove {
+            remote_tree.remove(b"a1").expect("remove")
+        } else {
+            remote_tree.get(b"a1").expect("get")
+        };
+        assert_eq!(None, value, "value (remove: {})", remove);
+        assert_eq!(
+            count,
+            sync_get_count(&remote_tree),
+            "sync_get count (remove: {})",
+            remove
+        );
+
+        let root = Tree::commit(&mut remote_tree, Default::default(), 0).expect("commit");
+        assert_eq!(expected_root, root, "root hash (remove: {})", remove);
+    }
+}
+
+#[test]
 fn test_syncer_insert() {
     let server = ProtocolServer::new(None);
 
