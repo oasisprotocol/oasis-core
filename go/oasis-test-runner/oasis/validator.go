@@ -15,6 +15,7 @@ import (
 	"github.com/oasisprotocol/oasis-core/go/config"
 	cmdCommon "github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common"
 	cmdRegNode "github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/registry/node"
+	registry "github.com/oasisprotocol/oasis-core/go/registry/api"
 )
 
 const validatorIdentitySeedTemplate = "ekiden node validator %d"
@@ -75,6 +76,19 @@ func (val *Validator) AddArgs(args *argBuilder) error {
 	if val.entity.isDebugTestEntity {
 		args.appendDebugTestEntity()
 	}
+
+	if len(val.net.byzantine) > 0 {
+		// Don't verify fake SGX from byzantine nodes.
+		for _, v := range val.net.Runtimes() {
+			if v.kind == registry.KindCompute && v.teeHardware == node.TEEHardwareIntelSGX {
+				args.debugAllowDebugEnclaves()
+				args.debugSkipQuoteVerify()
+				break
+			}
+		}
+	}
+
+	args.vec = append(args.vec, val.extraArgs...)
 
 	return nil
 }
@@ -196,7 +210,8 @@ func (net *Network) NewValidator(cfg *ValidatorCfg) (*Validator, error) {
 	defer w.Close()
 
 	if err = net.runNodeBinary(w, args...); err != nil {
-		net.logger.Error("failed to provision validator",
+		net.logger.Error(
+			"failed to provision validator",
 			"err", err,
 			"validator_name", valName,
 		)

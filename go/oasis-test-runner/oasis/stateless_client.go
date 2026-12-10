@@ -5,7 +5,9 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/oasisprotocol/oasis-core/go/common/node"
 	"github.com/oasisprotocol/oasis-core/go/config"
+	registry "github.com/oasisprotocol/oasis-core/go/registry/api"
 	"github.com/oasisprotocol/oasis-core/go/runtime/bundle"
 	runtimeConfig "github.com/oasisprotocol/oasis-core/go/runtime/config"
 )
@@ -43,6 +45,19 @@ func (client *StatelessClient) AddArgs(args *argBuilder) error {
 		// XXX: could support configurable binary idx if ever needed.
 		client.addHostedRuntime(v, client.runtimeConfig[idx])
 	}
+
+	if len(client.net.byzantine) > 0 {
+		// Don't verify fake SGX from byzantine nodes.
+		for _, v := range client.net.Runtimes() {
+			if v.kind == registry.KindCompute && v.teeHardware == node.TEEHardwareIntelSGX {
+				args.debugAllowDebugEnclaves()
+				args.debugSkipQuoteVerify()
+				break
+			}
+		}
+	}
+
+	args.vec = append(args.vec, client.extraArgs...)
 
 	return nil
 }
