@@ -53,6 +53,8 @@ func (client *Client) AddArgs(args *argBuilder) error {
 		client.addHostedRuntime(v, client.runtimeConfig[idx])
 	}
 
+	args.vec = append(args.vec, client.extraArgs...)
+
 	return nil
 }
 

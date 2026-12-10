@@ -53,6 +53,8 @@ func (o *Observer) AddArgs(args *argBuilder) error {
 		o.addHostedRuntime(v, o.runtimeConfig[idx])
 	}
 
+	args.vec = append(args.vec, o.extraArgs...)
+
 	return nil
 }
 
