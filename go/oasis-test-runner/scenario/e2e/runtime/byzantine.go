@@ -630,7 +630,8 @@ WatchBlocksLoop:
 			if blk.Block.Header.HeaderType != block.Normal || blk.Block.Header.Round <= genesisBlk.Header.Round {
 				continue
 			}
-			sc.Logger.Info("successful round",
+			sc.Logger.Info(
+				"successful round",
 				"round", blk.Block.Header.Round,
 			)
 
@@ -695,7 +696,8 @@ WatchBlocksLoop:
 		return fmt.Errorf("failed to fetch latest block: %w", err)
 	}
 
-	sc.Logger.Info("waiting for compute nodes to be synced",
+	sc.Logger.Info(
+		"waiting for compute nodes to be synced",
 		"target_round", blk.Header.Round,
 	)
 
@@ -731,7 +733,8 @@ ComputeWorkerSyncLoop:
 
 				if err != nil {
 					// Failed to iterate over the root.
-					sc.Logger.Warn("compute node is still not synced",
+					sc.Logger.Warn(
+						"compute node is still not synced",
 						"node", n.Name,
 						"root", root,
 						"err", err,
@@ -741,7 +744,8 @@ ComputeWorkerSyncLoop:
 				}
 			}
 
-			sc.Logger.Warn("compute node is synced",
+			sc.Logger.Warn(
+				"compute node is synced",
 				"node", n.Name,
 			)
 			syncedNodes[n.Name] = true

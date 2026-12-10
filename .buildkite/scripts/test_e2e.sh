@@ -35,14 +35,6 @@ if [[ ${OASIS_E2E_COVERAGE:-""} != "" ]]; then
     node_binary="${WORKDIR}/scripts/e2e-coverage-wrapper-env.sh"
 fi
 
-ias_mock="true"
-set +x
-if [[ ${OASIS_IAS_APIKEY:-""} != "" ]]; then
-    set -x
-    ias_mock="false"
-fi
-set -x
-
 # Run Oasis test runner.
 ${test_runner_binary} \
     ${BUILDKITE:+--basedir ${TEST_BASE_DIR:-$PWD}/e2e} \
@@ -54,7 +46,6 @@ ${test_runner_binary} \
     --e2e/runtime.runtime.target_dir ${WORKDIR}/target \
     --e2e/runtime.runtime.loader ${WORKDIR}/target/default/release/oasis-core-runtime-loader \
     --e2e/runtime.tee_hardware ${OASIS_TEE_HARDWARE:-""} \
-    --e2e/runtime.ias.mock=${ias_mock} \
     --remote-signer.binary ${WORKDIR}/go/oasis-remote-signer/oasis-remote-signer \
     --plugin-signer.name example \
     --plugin-signer.binary ${WORKDIR}/go/oasis-test-runner/scenario/pluginsigner/example_signer_plugin/example_signer_plugin \

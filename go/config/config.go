@@ -11,7 +11,6 @@ import (
 
 	tm "github.com/oasisprotocol/oasis-core/go/consensus/cometbft/config"
 	genesis "github.com/oasisprotocol/oasis-core/go/genesis/config"
-	ias "github.com/oasisprotocol/oasis-core/go/ias/config"
 	common "github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common/config"
 	metrics "github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common/metrics/config"
 	pprof "github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common/pprof/config"
@@ -61,7 +60,6 @@ type Config struct {
 	Consensus tm.Config      `yaml:"consensus"`
 	Runtime   runtime.Config `yaml:"runtime"`
 	P2P       p2p.Config     `yaml:"p2p"`
-	IAS       ias.Config     `yaml:"ias,omitempty"`
 	Pprof     pprof.Config   `yaml:"pprof,omitempty"`
 	Metrics   metrics.Config `yaml:"metrics,omitempty"`
 
@@ -125,9 +123,6 @@ func (c *Config) Validate() error {
 	if err = c.Sentry.Validate(); err != nil {
 		return fmt.Errorf("sentry: %w", err)
 	}
-	if err = c.IAS.Validate(); err != nil {
-		return fmt.Errorf("ias: %w", err)
-	}
 	if err = c.Pprof.Validate(); err != nil {
 		return fmt.Errorf("pprof: %w", err)
 	}
@@ -151,7 +146,6 @@ func DefaultConfig() Config {
 		Keymanager:   workerKM.DefaultConfig(),
 		Storage:      workerStorage.DefaultConfig(),
 		Sentry:       workerSentry.DefaultConfig(),
-		IAS:          ias.DefaultConfig(),
 		Pprof:        pprof.DefaultConfig(),
 		Metrics:      metrics.DefaultConfig(),
 	}

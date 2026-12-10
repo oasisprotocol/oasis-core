@@ -131,7 +131,8 @@ func (sc *runtimeUpgradeImpl) Run(ctx context.Context, childEnv *env.Env) error 
 }
 
 func (sc *runtimeUpgradeImpl) verifyBundleDir(worker *oasis.Compute, manifestHash hash.Hash) error {
-	sc.Logger.Info("ensuring cached exploded bundle for old version was removed",
+	sc.Logger.Info(
+		"ensuring cached exploded bundle for old version was removed",
 		"worker", worker.Name,
 	)
 	// There should be only one exploded bundle dir.
@@ -229,7 +230,8 @@ func (s *bundleServer) run(ctx context.Context) {
 }
 
 func (s *bundleServer) handleRequest(w http.ResponseWriter, r *http.Request) {
-	s.logger.Info("handling request",
+	s.logger.Info(
+		"handling request",
 		"path", r.URL.Path,
 	)
 
@@ -242,7 +244,7 @@ func (s *bundleServer) handleRequest(w http.ResponseWriter, r *http.Request) {
 
 func (s *bundleServer) handleGetMetadata(w http.ResponseWriter, r *http.Request) {
 	manifestHash := path.Base(r.URL.Path)
-	content := []byte(fmt.Sprintf("http://127.0.0.1:%s/%s%s\n", s.port, manifestHash, bundle.FileExtension))
+	content := fmt.Appendf(nil, "http://127.0.0.1:%s/%s%s\n", s.port, manifestHash, bundle.FileExtension)
 
 	w.Header().Set("Content-Disposition", "attachment; filename=metadata.txt")
 	w.Header().Set("Content-Type", "application/octet-stream")
