@@ -8,6 +8,7 @@ import (
 	"github.com/oasisprotocol/oasis-core/go/common"
 	"github.com/oasisprotocol/oasis-core/go/common/crypto/signature"
 	"github.com/oasisprotocol/oasis-core/go/common/node"
+	cmdCommon "github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common"
 	registry "github.com/oasisprotocol/oasis-core/go/registry/api"
 	scheduler "github.com/oasisprotocol/oasis-core/go/scheduler/api"
 )
@@ -50,12 +51,26 @@ func (worker *Byzantine) AddArgs(args *argBuilder) error {
 	if worker.runtime > 0 {
 		args.byzantineRuntimeID(worker.net.runtimes[worker.runtime].ID())
 	}
+
 	for _, v := range worker.net.Runtimes() {
 		if v.kind == registry.KindCompute && v.teeHardware == node.TEEHardwareIntelSGX {
 			args.byzantineFakeSGX()
 			args.byzantineVersionFakeEnclaveID(v)
+
+			args.debugAllowDebugEnclaves()
+			args.debugSkipQuoteVerify()
+
+			for _, c := range worker.net.computeWorkers {
+				c.extraArgs = append(c.extraArgs, Argument{
+					Name: cmdCommon.CfgDebugAllowDebugEnclaves,
+				})
+				c.extraArgs = append(c.extraArgs, Argument{
+					Name: cmdCommon.CfgDebugSkipQuoteVerify,
+				})
+			}
 		}
 	}
+
 	args.vec = append(args.vec, worker.extraArgs...)
 
 	return nil

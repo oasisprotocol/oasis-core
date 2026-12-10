@@ -76,6 +76,8 @@ func (val *Validator) AddArgs(args *argBuilder) error {
 		args.appendDebugTestEntity()
 	}
 
+	args.vec = append(args.vec, val.extraArgs...)
+
 	return nil
 }
 
@@ -196,7 +198,8 @@ func (net *Network) NewValidator(cfg *ValidatorCfg) (*Validator, error) {
 	defer w.Close()
 
 	if err = net.runNodeBinary(w, args...); err != nil {
-		net.logger.Error("failed to provision validator",
+		net.logger.Error(
+			"failed to provision validator",
 			"err", err,
 			"validator_name", valName,
 		)

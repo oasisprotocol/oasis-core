@@ -85,7 +85,8 @@ func (pol *KeymanagerPolicy) provision() error {
 	defer w.Close()
 
 	if err = pol.net.runNodeBinary(w, policyArgs...); err != nil {
-		pol.net.logger.Error("failed to provision keymanager policy",
+		pol.net.logger.Error(
+			"failed to provision keymanager policy",
 			"err", err,
 		)
 		return fmt.Errorf("oasis/keymanager: failed to provision keymanager policy: %w", err)
@@ -114,7 +115,8 @@ func (pol *KeymanagerPolicy) provision() error {
 		defer w.Close()
 
 		if err = pol.net.runNodeBinary(w, signArgs...); err != nil {
-			pol.net.logger.Error("failed to sign keymanager policy",
+			pol.net.logger.Error(
+				"failed to sign keymanager policy",
 				"err", err,
 			)
 			return fmt.Errorf("oasis/keymanager: failed to sign keymanager policy: %w", err)
@@ -133,7 +135,8 @@ func (net *Network) NewKeymanagerPolicy(cfg *KeymanagerPolicyCfg) (*KeymanagerPo
 
 	policyDir, err := net.baseDir.NewSubDir(policyName)
 	if err != nil {
-		net.logger.Error("failed to create keymanager policy subdir",
+		net.logger.Error(
+			"failed to create keymanager policy subdir",
 			"err", err,
 		)
 		return nil, fmt.Errorf("oasis/keymanager: failed to create keymanager policy subdir: %w", err)
@@ -246,7 +249,8 @@ func (km *Keymanager) provisionGenesis() error {
 	defer w.Close()
 
 	if err = km.net.runNodeBinary(w, statusArgs...); err != nil {
-		km.net.logger.Error("failed to provision keymanager status",
+		km.net.logger.Error(
+			"failed to provision keymanager status",
 			"err", err,
 		)
 		return fmt.Errorf("oasis/keymanager: failed to provision keymanager status: %w", err)
@@ -273,6 +277,8 @@ func (km *Keymanager) AddArgs(args *argBuilder) error {
 	if km.entity.isDebugTestEntity {
 		args.appendDebugTestEntity()
 	}
+
+	args.vec = append(args.vec, km.extraArgs...)
 
 	return nil
 }

@@ -10,7 +10,7 @@ import (
 	"github.com/oasisprotocol/oasis-core/go/common/crypto/signature"
 	"github.com/oasisprotocol/oasis-core/go/common/node"
 	"github.com/oasisprotocol/oasis-core/go/common/sgx"
-	"github.com/oasisprotocol/oasis-core/go/common/sgx/ias"
+	"github.com/oasisprotocol/oasis-core/go/common/sgx/pcs"
 )
 
 func TestFakeCapabilitySGX(t *testing.T) {
@@ -29,8 +29,8 @@ func TestFakeCapabilitySGX(t *testing.T) {
 		},
 	}
 
-	ias.SetSkipVerify()
-	ias.SetAllowDebugEnclaves()
+	pcs.SetSkipVerify()
+	pcs.SetAllowDebugEnclaves()
 	err = fakeCapabilitiesSGX.TEE.Verify(node.CapabilityTEEVerifyParams{
 		Features:            &teeCfg,
 		Time:                time.Now(),

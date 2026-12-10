@@ -25,7 +25,6 @@ import (
 	memorySigner "github.com/oasisprotocol/oasis-core/go/common/crypto/signature/signers/memory"
 	"github.com/oasisprotocol/oasis-core/go/common/identity"
 	"github.com/oasisprotocol/oasis-core/go/common/logging"
-	"github.com/oasisprotocol/oasis-core/go/common/node"
 	"github.com/oasisprotocol/oasis-core/go/common/quantity"
 	"github.com/oasisprotocol/oasis-core/go/config"
 	"github.com/oasisprotocol/oasis-core/go/consensus/api/transaction"
@@ -68,8 +67,6 @@ type Network struct {
 
 	keymanagerPolicies []*KeymanagerPolicy
 
-	iasProxy *iasProxy
-
 	cfg      *NetworkCfg
 	nextPort uint16
 	ports    map[string]uint16
@@ -80,12 +77,6 @@ type Network struct {
 	clientController *Controller
 
 	errCh chan error
-}
-
-// IASCfg is the Oasis test network IAS configuration.
-type IASCfg struct {
-	// Mock specifies if Mock IAS Proxy should be used.
-	Mock bool `json:"mock,omitempty"`
 }
 
 // MetricsCfg is the Oasis test network metrics configuration.
@@ -134,9 +125,6 @@ type NetworkCfg struct {
 
 	// FundEntities is the fund entities flag.
 	FundEntities bool `json:"fund_entities"`
-
-	// IAS is the Network IAS configuration.
-	IAS IASCfg `json:"ias"`
 
 	// Metrics is the network metrics configuration.
 	Metrics MetricsCfg `json:"metrics,omitempty"`
@@ -258,7 +246,7 @@ func (net *Network) Byzantine() []*Byzantine {
 // Nodes returns all the validator, compute, observer, keymanager and client nodes associated with
 // the network.
 //
-// Seed, sentry, byzantine and IAS proxy nodes are omitted if they're only hosting these single features.
+// Seed, sentry and byzantine nodes are omitted if they're only hosting these single features.
 func (net *Network) Nodes() []*Node {
 	// Ignore net.nodes, since it contains too much.
 	var nodes []*Node
@@ -300,7 +288,8 @@ func (net *Network) GetNamedNode(defaultName string, cfg *NodeCfg) (*Node, error
 	if node == nil {
 		nodeDir, err := net.baseDir.NewSubDir(name)
 		if err != nil {
-			net.logger.Error("failed to create node subdir",
+			net.logger.Error(
+				"failed to create node subdir",
 				"err", err,
 				"node_name", name,
 			)
@@ -322,7 +311,8 @@ func (net *Network) GetNamedNode(defaultName string, cfg *NodeCfg) (*Node, error
 		cfg.Into(node)
 		if newNode {
 			if err := net.AddLogWatcher(node); err != nil {
-				net.logger.Error("failed to add log watcher",
+				net.logger.Error(
+					"failed to add log watcher",
 					"err", err,
 					"node_name", name,
 				)
@@ -404,7 +394,8 @@ func (net *Network) CheckLogWatchers() (err error) {
 	for _, w := range net.logWatchers {
 		w.Cleanup()
 		if logErr := <-w.Errors(); logErr != nil {
-			net.logger.Error("log watcher reported error",
+			net.logger.Error(
+				"log watcher reported error",
 				"name", w.Name(),
 				"err", logErr,
 			)
@@ -422,31 +413,18 @@ func (net *Network) Start() error { // nolint: gocyclo
 
 	net.logger.Info("starting network")
 
-	// Figure out if the IAS proxy is needed by peeking at all the
-	// runtimes.
-	for _, v := range net.Runtimes() {
-		needIASProxy := v.teeHardware == node.TEEHardwareIntelSGX
-		if needIASProxy {
-			if _, err := net.newIASProxy(); err != nil {
-				net.logger.Error("failed to provision IAS proxy",
-					"err", err,
-				)
-				return err
-			}
-			break
-		}
-	}
-
 	if net.cfg.GenesisFile == "" {
 		net.logger.Debug("provisioning genesis doc")
 		if err := net.MakeGenesis(); err != nil {
-			net.logger.Error("failed to create genesis document",
+			net.logger.Error(
+				"failed to create genesis document",
 				"err", err,
 			)
 			return err
 		}
 	} else {
-		net.logger.Debug("using existing genesis doc",
+		net.logger.Debug(
+			"using existing genesis doc",
 			"path", net.cfg.GenesisFile,
 		)
 	}
@@ -456,7 +434,8 @@ func (net *Network) Start() error { // nolint: gocyclo
 	genesis := genesisFile.NewProvider(net.GenesisPath())
 	genesisDoc, err := genesis.GetGenesisDocument()
 	if err != nil {
-		net.logger.Error("failed to retrieve genesis document",
+		net.logger.Error(
+			"failed to retrieve genesis document",
 			"err", err,
 		)
 		return err
@@ -466,31 +445,16 @@ func (net *Network) Start() error { // nolint: gocyclo
 	signature.UnsafeResetChainContext()
 	genesisDoc.SetChainContext()
 
-	var iasNodeName string
-
-	net.logger.Debug("starting IAS proxy node")
-	if net.iasProxy != nil {
-		if err = net.iasProxy.Start(); err != nil {
-			net.logger.Error("failed to start IAS proxy node",
-				"err", err,
-			)
-			return err
-		}
-		iasNodeName = net.iasProxy.Name
-	}
-
 	net.logger.Debug("starting network nodes")
 	for _, n := range net.nodes {
-		if n.Name == iasNodeName {
-			continue
-		}
 		if n.noAutoStart {
 			net.logger.Debug("skipping non-autostartable node", "name", n.Name)
 			continue
 		}
 		net.logger.Debug("starting node", "name", n.Name)
 		if err = n.Start(); err != nil {
-			net.logger.Error("failed to start node",
+			net.logger.Error(
+				"failed to start node",
 				"name", n.Name,
 				"err", err,
 			)
@@ -516,7 +480,8 @@ func (net *Network) Start() error { // nolint: gocyclo
 		}
 
 		if net.controller, err = NewController(v.SocketPath()); err != nil {
-			net.logger.Error("failed to create controller",
+			net.logger.Error(
+				"failed to create controller",
 				"err", err,
 			)
 			return fmt.Errorf("oasis: failed to create controller: %w", err)
@@ -531,7 +496,8 @@ func (net *Network) Start() error { // nolint: gocyclo
 		}
 
 		if net.clientController, err = NewController(v.SocketPath()); err != nil {
-			net.logger.Error("failed to create client controller",
+			net.logger.Error(
+				"failed to create client controller",
 				"err", err,
 			)
 			return fmt.Errorf("oasis: failed to create client controller: %w", err)
@@ -560,7 +526,8 @@ func (net *Network) runNodeBinary(consoleWriter io.Writer, args ...string) error
 		cmd.Stderr = consoleWriter
 	}
 
-	net.logger.Info("launching node",
+	net.logger.Info(
+		"launching node",
 		"args", strings.Join(args, " "),
 	)
 
@@ -672,13 +639,6 @@ func (net *Network) startOasisNode(
 		"--" + cmdCommon.CfgConfigFile, cfgFile,
 	}
 	if len(subCmd) == 0 {
-		if net.iasProxy != nil {
-			cfg.IAS.ProxyAddresses = []string{fmt.Sprintf("%s@127.0.0.1:%d", net.iasProxy.tlsPublicKey, net.iasProxy.grpcPort)}
-			if net.iasProxy.mock {
-				cfg.IAS.DebugSkipVerify = true
-			}
-		}
-
 		cfg.Consensus.Debug.P2PAddrBookLenient = true
 		cfg.Consensus.P2P.AllowDuplicateIP = true
 		cfg.Consensus.UpgradeStopDelay = 10 * time.Second
@@ -742,7 +702,8 @@ func (net *Network) startOasisNode(
 		return fmt.Errorf("oasis: failed to write config file '%s': %w", cfgFile, err)
 	}
 
-	net.logger.Info("launching Oasis node",
+	net.logger.Info(
+		"launching Oasis node",
 		"args", strings.Join(args, " "),
 		"log_level", cfg.Common.Log.Level["default"],
 		"log_format", cfg.Common.Log.Format,
@@ -758,7 +719,8 @@ func (net *Network) startOasisNode(
 		defer close(exitCh)
 
 		cmdErr := <-doneCh
-		net.logger.Debug("node terminated",
+		net.logger.Debug(
+			"node terminated",
 			"node", node.Name,
 			"err", cmdErr,
 		)
@@ -906,13 +868,15 @@ func (net *Network) MakeGenesis() error {
 		path := filepath.Join(net.baseDir.String(), stakingGenesisFile)
 		b, err := json.Marshal(net.cfg.StakingGenesis)
 		if err != nil {
-			net.logger.Error("failed to serialize staking genesis file",
+			net.logger.Error(
+				"failed to serialize staking genesis file",
 				"err", err,
 			)
 			return fmt.Errorf("oasis: failed to serialize staking genesis file: %w", err)
 		}
 		if err = os.WriteFile(path, b, 0o600); err != nil {
-			net.logger.Error("failed to write staking genesis file",
+			net.logger.Error(
+				"failed to write staking genesis file",
 				"err", err,
 			)
 			return fmt.Errorf("oasis: failed to write staking genesis file: %w", err)
@@ -934,7 +898,8 @@ func (net *Network) MakeGenesis() error {
 	defer w.Close()
 
 	if err := net.runNodeBinary(w, args...); err != nil {
-		net.logger.Error("failed to create genesis file",
+		net.logger.Error(
+			"failed to create genesis file",
 			"err", err,
 		)
 		return fmt.Errorf("oasis: failed to create genesis file: %w", err)

@@ -1,7 +1,6 @@
 package oasis
 
 import (
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -12,7 +11,6 @@ import (
 	commonGrpc "github.com/oasisprotocol/oasis-core/go/common/grpc"
 	cmdCommon "github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common"
 	"github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common/flags"
-	"github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common/grpc"
 	"github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/debug/byzantine"
 )
 
@@ -46,14 +44,6 @@ func (args *argBuilder) clone() *argBuilder {
 
 func (args *argBuilder) extraArgs(extra []Argument) *argBuilder {
 	args.vec = append(args.vec, extra...)
-	return args
-}
-
-func (args *argBuilder) internalSocketAddress(path string) *argBuilder {
-	args.vec = append(args.vec, Argument{
-		Name:   grpc.CfgAddress,
-		Values: []string{"unix:" + path},
-	})
 	return args
 }
 
@@ -95,37 +85,9 @@ func (args *argBuilder) debugSkipQuoteVerify() *argBuilder {
 	return args
 }
 
-func (args *argBuilder) grpcServerPort(port uint16) *argBuilder {
-	args.vec = append(args.vec, Argument{
-		Name:   grpc.CfgServerPort,
-		Values: []string{strconv.Itoa(int(port))},
-	})
-	return args
-}
-
-func (args *argBuilder) grpcWait() *argBuilder {
-	args.vec = append(args.vec, Argument{
-		Name: grpc.CfgWait,
-	})
-	return args
-}
-
 func (args *argBuilder) grpcLogDebug() *argBuilder {
 	args.vec = append(args.vec, Argument{
 		Name: commonGrpc.CfgLogDebug,
-	})
-	return args
-}
-
-func (args *argBuilder) iasDebugMock() *argBuilder {
-	args.vec = append(args.vec, Argument{Name: "ias.debug.mock"})
-	return args
-}
-
-func (args *argBuilder) iasSPID(spid []byte) *argBuilder {
-	args.vec = append(args.vec, Argument{
-		Name:   "ias.spid",
-		Values: []string{hex.EncodeToString(spid)},
 	})
 	return args
 }

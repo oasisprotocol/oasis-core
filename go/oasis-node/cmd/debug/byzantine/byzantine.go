@@ -14,8 +14,6 @@ import (
 	"github.com/oasisprotocol/oasis-core/go/common/crypto/signature"
 	"github.com/oasisprotocol/oasis-core/go/common/logging"
 	"github.com/oasisprotocol/oasis-core/go/common/node"
-	"github.com/oasisprotocol/oasis-core/go/common/sgx/ias"
-	"github.com/oasisprotocol/oasis-core/go/common/sgx/pcs"
 	"github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common/flags"
 	"github.com/oasisprotocol/oasis-core/go/oasis-node/cmd/common/grpc"
 	"github.com/oasisprotocol/oasis-core/go/roothash/api/block"
@@ -112,9 +110,8 @@ func (m *ExecutorMode) FromString(str string) error {
 var (
 	logger       = logging.GetLogger("cmd/byzantine")
 	byzantineCmd = &cobra.Command{
-		Use:              "byzantine",
-		Short:            "run some node behaviors for testing, often not honest",
-		PersistentPreRun: activateCommonConfig,
+		Use:   "byzantine",
+		Short: "run some node behaviors for testing, often not honest",
 	}
 	executorCmd = &cobra.Command{
 		Use:   "executor",
@@ -127,15 +124,6 @@ var (
 		Run:   doVRFBeaconScenario,
 	}
 )
-
-func activateCommonConfig(*cobra.Command, []string) {
-	// This subcommand is used in networks where other nodes are honest or colluding with us.
-	// Set this so we don't reject things when we run without real IAS.
-	ias.SetSkipVerify()
-	ias.SetAllowDebugEnclaves()
-	pcs.SetSkipVerify()
-	pcs.SetAllowDebugEnclaves()
-}
 
 func doExecutorScenario(*cobra.Command, []string) { //nolint: gocyclo
 	ctx := context.Background()
@@ -273,7 +261,8 @@ func doExecutorScenario(*cobra.Command, []string) { //nolint: gocyclo
 	if err = cbc.commitTrees(ctx); err != nil {
 		panic(fmt.Sprintf("compute commit trees failed: %+v", err))
 	}
-	logger.Debug("executor: committed storage trees",
+	logger.Debug(
+		"executor: committed storage trees",
 		"io_write_log", cbc.ioWriteLog,
 		"new_io_root", cbc.newIORoot,
 		"state_write_log", cbc.stateWriteLog,

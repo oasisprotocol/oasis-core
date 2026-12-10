@@ -140,6 +140,8 @@ func (worker *Compute) AddArgs(args *argBuilder) error {
 		worker.addHostedRuntime(v, worker.runtimeConfig[idx])
 	}
 
+	args.vec = append(args.vec, worker.extraArgs...)
+
 	return nil
 }
 

@@ -62,6 +62,8 @@ func (sentry *Sentry) AddArgs(args *argBuilder) error {
 		configureDebugCrashPoints(sentry.crashPointsProbability).
 		appendNetwork(sentry.net)
 
+	args.vec = append(args.vec, sentry.extraArgs...)
+
 	return nil
 }
 
@@ -170,7 +172,8 @@ func (net *Network) NewSentry(cfg *SentryCfg) (*Sentry, error) {
 	// address as its consensus address.
 	signerFactory, err := fileSigner.NewFactory(host.dir.String(), identity.RequiredSignerRoles...)
 	if err != nil {
-		net.logger.Error("failed to create sentry signer factory",
+		net.logger.Error(
+			"failed to create sentry signer factory",
 			"err", err,
 			"sentry_name", sentryName,
 		)
@@ -178,7 +181,8 @@ func (net *Network) NewSentry(cfg *SentryCfg) (*Sentry, error) {
 	}
 	sentryIdentity, err := identity.LoadOrGenerate(host.dir.String(), signerFactory)
 	if err != nil {
-		net.logger.Error("failed to provision sentry identity",
+		net.logger.Error(
+			"failed to provision sentry identity",
 			"err", err,
 			"sentry_name", sentryName,
 		)
