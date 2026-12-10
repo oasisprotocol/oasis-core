@@ -97,11 +97,8 @@ func newDefaultFixture() (*oasis.NetworkFixture, error) {
 			Beacon: beacon.ConsensusParameters{
 				Backend: beacon.BackendInsecure,
 			},
-			InitialHeight: viper.GetInt64(cfgInitialHeight),
-			HaltEpoch:     viper.GetUint64(cfgHaltEpoch),
-			IAS: oasis.IASCfg{
-				Mock: true,
-			},
+			InitialHeight:           viper.GetInt64(cfgInitialHeight),
+			HaltEpoch:               viper.GetUint64(cfgHaltEpoch),
 			DeterministicIdentities: viper.GetBool(cfgDeterministicIdentities),
 			FundEntities:            viper.GetBool(cfgFundEntities),
 			StakingGenesis:          &stakingGenesis,

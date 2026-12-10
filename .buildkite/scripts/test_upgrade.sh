@@ -82,15 +82,6 @@ if [[ ! -f "$post_upgrade_test_runner_binary" ]]; then
 	exit 1
 fi
 
-# Mock IAS service.
-ias_mock="true"
-set +x
-if [[ ${OASIS_IAS_APIKEY:-""} != "" ]]; then
-    set -x
-    ias_mock="false"
-fi
-set -x
-
 # Extract the protocol versions required for the upgrade.
 protocol_versions=$(${post_upgrade_node_binary} -v \
     | awk -F ' ' '/Consensus protocol version|Host protocol version|Committee protocol version/ {print $NF}' \
@@ -110,7 +101,6 @@ ${pre_upgrade_test_runner_binary} \
     --e2e/runtime.runtime.target_dir ${pre_upgrade_datadir}/oasis-core/target \
     --e2e/runtime.runtime.loader ${pre_upgrade_datadir}/oasis-core/target/default/release/oasis-core-runtime-loader \
     --e2e/runtime.tee_hardware ${OASIS_TEE_HARDWARE:-""} \
-    --e2e/runtime.ias.mock=${ias_mock} \
     --upgrade.protocol_versions=${protocol_versions} \
     --log.level debug \
     "$@"
@@ -134,7 +124,6 @@ ${post_upgrade_test_runner_binary} \
     --e2e/runtime.runtime.target_dir ${post_upgrade_datadir}/oasis-core/target \
     --e2e/runtime.runtime.loader ${post_upgrade_datadir}/oasis-core/target/default/release/oasis-core-runtime-loader \
     --e2e/runtime.tee_hardware ${OASIS_TEE_HARDWARE:-""} \
-    --e2e/runtime.ias.mock=${ias_mock} \
     --scenario_timeout 1h \
     --log.level debug \
     "$@"
