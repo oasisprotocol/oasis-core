@@ -435,6 +435,9 @@ func (s *ImmutableState) GetEntityNodes(ctx context.Context, id signature.Public
 
 		nodes = append(nodes, &node)
 	}
+	if it.Err() != nil {
+		return nil, abciAPI.UnavailableStateError(it.Err())
+	}
 
 	registry.SortNodeList(nodes)
 	return nodes, nil
@@ -446,14 +449,20 @@ func (s *ImmutableState) HasEntityNodes(ctx context.Context, id signature.Public
 	defer it.Close()
 
 	hID := keyformat.PreHashed(id.Hash())
-	if it.Seek(signedNodeByEntityKeyFmt.Encode(&id)); it.Valid() {
-		var hEntityID keyformat.PreHashed
-		if !signedNodeByEntityKeyFmt.Decode(it.Key(), &hEntityID) || !hEntityID.Equal(&hID) {
-			return false, nil
-		}
-		return true, nil
+	it.Seek(signedNodeByEntityKeyFmt.Encode(&id))
+	// Check for errors first, as an overlay iterator can remain valid after the iterator of the
+	// underlying tree fails, positioned at an entry that only exists in the overlay.
+	if it.Err() != nil {
+		return false, abciAPI.UnavailableStateError(it.Err())
 	}
-	return false, abciAPI.UnavailableStateError(it.Err())
+	if !it.Valid() {
+		return false, nil
+	}
+	var hEntityID keyformat.PreHashed
+	if !signedNodeByEntityKeyFmt.Decode(it.Key(), &hEntityID) || !hEntityID.Equal(&hID) {
+		return false, nil
+	}
+	return true, nil
 }
 
 // HasEntityRuntimes checks whether an entity has any registered runtimes.
@@ -462,14 +471,19 @@ func (s *ImmutableState) HasEntityRuntimes(ctx context.Context, id signature.Pub
 	defer it.Close()
 
 	hID := keyformat.PreHashed(id.Hash())
-	if it.Seek(runtimeByEntityKeyFmt.Encode(&id)); it.Valid() {
-		var hEntityID keyformat.PreHashed
-		if !runtimeByEntityKeyFmt.Decode(it.Key(), &hEntityID) || !hEntityID.Equal(&hID) {
-			return false, nil
-		}
-		return true, nil
+	it.Seek(runtimeByEntityKeyFmt.Encode(&id))
+	// Check for errors first (see HasEntityNodes).
+	if it.Err() != nil {
+		return false, abciAPI.UnavailableStateError(it.Err())
 	}
-	return false, abciAPI.UnavailableStateError(it.Err())
+	if !it.Valid() {
+		return false, nil
+	}
+	var hEntityID keyformat.PreHashed
+	if !runtimeByEntityKeyFmt.Decode(it.Key(), &hEntityID) || !hEntityID.Equal(&hID) {
+		return false, nil
+	}
+	return true, nil
 }
 
 // ConsensusParameters returns the registry consensus parameters.
