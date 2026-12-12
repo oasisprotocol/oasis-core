@@ -1,10 +1,12 @@
 package state
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/oasisprotocol/oasis-core/go/common"
 	"github.com/oasisprotocol/oasis-core/go/common/cbor"
 	"github.com/oasisprotocol/oasis-core/go/common/crypto/signature"
 	memorySigner "github.com/oasisprotocol/oasis-core/go/common/crypto/signature/signers/memory"
@@ -12,6 +14,7 @@ import (
 	abciAPI "github.com/oasisprotocol/oasis-core/go/consensus/cometbft/api"
 	tmcrypto "github.com/oasisprotocol/oasis-core/go/consensus/cometbft/crypto"
 	registry "github.com/oasisprotocol/oasis-core/go/registry/api"
+	"github.com/oasisprotocol/oasis-core/go/storage/mkvs"
 )
 
 var (
@@ -29,6 +32,63 @@ func mustMultiSignNode(t *testing.T, n *node.Node) *node.MultiSignedNode {
 	signed, err := node.MultiSignNode([]signature.Signer{nodeSigner}, registry.RegisterNodeSignatureContext, n)
 	require.NoError(t, err, "MultiSignNode")
 	return signed
+}
+
+func TestIterationCanceled(t *testing.T) {
+	require := require.New(t)
+
+	appState := abciAPI.NewMockApplicationState(&abciAPI.MockApplicationStateConfig{})
+	ctx := appState.NewContext(abciAPI.ContextBeginBlock)
+	defer ctx.Close()
+
+	// Register a node and a runtime of the entity in the underlying tree.
+	s := NewMutableState(ctx.State())
+	n := node.Node{
+		Versioned: cbor.NewVersioned(node.LatestNodeDescriptorVersion),
+		ID:        nodeSigner.Public(),
+		EntityID:  entitySigner.Public(),
+		P2P:       node.P2PInfo{ID: p2pSigner1.Public()},
+		Consensus: node.ConsensusInfo{ID: consensusSigner1.Public()},
+		TLS:       node.TLSInfo{PubKey: tlsSigner1.Public()},
+	}
+	err := s.SetNode(ctx, nil, &n, mustMultiSignNode(t, &n))
+	require.NoError(err, "SetNode")
+	runtimeID := common.NewTestNamespaceFromSeed([]byte("consensus/cometbft/apps/registry/state: runtime"), 0)
+	err = s.SetRuntimeOwner(ctx, runtimeID, entitySigner.Public())
+	require.NoError(err, "SetRuntimeOwner")
+
+	// Use an overlay like block execution does, with an unrelated entry that sorts after the
+	// entries of the entity. The overlay still returns its own entries after the iterator of the
+	// underlying tree fails.
+	overlay := mkvs.NewOverlay(ctx.State())
+	err = overlay.Insert(ctx, []byte{0xff}, []byte("value"))
+	require.NoError(err, "Insert")
+	s = NewMutableState(overlay)
+
+	nodes, err := s.GetEntityNodes(ctx, entitySigner.Public())
+	require.NoError(err, "GetEntityNodes")
+	require.Len(nodes, 1, "GetEntityNodes")
+	hasNodes, err := s.HasEntityNodes(ctx, entitySigner.Public())
+	require.NoError(err, "HasEntityNodes")
+	require.True(hasNodes, "HasEntityNodes")
+	hasRuntimes, err := s.HasEntityRuntimes(ctx, entitySigner.Public())
+	require.NoError(err, "HasEntityRuntimes")
+	require.True(hasRuntimes, "HasEntityRuntimes")
+
+	// Iterating with a canceled context must fail instead of returning incomplete results.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	requireCanceled := func(err error, method string) {
+		require.ErrorIs(err, context.Canceled, method)
+		require.True(abciAPI.IsUnavailableStateError(err), method)
+	}
+
+	_, err = s.GetEntityNodes(canceledCtx, entitySigner.Public())
+	requireCanceled(err, "GetEntityNodes")
+	_, err = s.HasEntityNodes(canceledCtx, entitySigner.Public())
+	requireCanceled(err, "HasEntityNodes")
+	_, err = s.HasEntityRuntimes(canceledCtx, entitySigner.Public())
+	requireCanceled(err, "HasEntityRuntimes")
 }
 
 func TestNodeUpdate(t *testing.T) {

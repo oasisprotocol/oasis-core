@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 
+	"github.com/oasisprotocol/oasis-core/go/common/crypto/hash"
 	"github.com/oasisprotocol/oasis-core/go/storage/mkvs/node"
 	"github.com/oasisprotocol/oasis-core/go/storage/mkvs/syncer"
 )
+
+// legacySeekChunkSize is the proof size up to which SyncIterate includes nodes for iterators that
+// descend into subtrees whose keys all sort before the key.
+var legacySeekChunkSize uint64 = 1024 * 1024
 
 var errClosed = errors.New("iterator: use of closed iterator")
 
@@ -54,6 +59,14 @@ func (t *tree) SyncIterate(ctx context.Context, request *syncer.IterateRequest) 
 		return nil, it.Err()
 	}
 
+	// Iterators predating subtree skipping still descend into subtrees whose keys all sort before
+	// the key, so they request nodes that the iteration did not visit.
+	if position := request.Tree.Position; !position.Equal(&request.Tree.Root.Hash) && !pb.HasNode(position) {
+		if err := t.includeLegacySeekSubtree(ctx, pb, key, position, request.Prefetch); err != nil {
+			return nil, err
+		}
+	}
+
 	// Retrieve the proof for the items iterated over.
 	proof, err := it.GetProof()
 	if err != nil {
@@ -63,6 +76,143 @@ func (t *tree) SyncIterate(ctx context.Context, request *syncer.IterateRequest) 
 	return &syncer.ProofResponse{
 		Proof: *proof,
 	}, nil
+}
+
+// includeLegacySeekSubtree includes the node at the given position in the proof, followed by the
+// nodes that iterators predating subtree skipping visit after it in a subtree whose keys all sort
+// before the key, until the proof reaches legacySeekChunkSize or a node cannot be fetched.
+//
+// Such iterators request a node with a key whose bit at the branching depth of each ancestor
+// selects the path to the node, so the node is located by following the key from the root. As
+// they do not find any keys in such a subtree, they visit all of it, except for the left subtrees
+// of nodes on the path selected by the key where the key continues to the right.
+func (t *tree) includeLegacySeekSubtree(
+	ctx context.Context,
+	pb *syncer.ProofBuilder,
+	key node.Key,
+	position hash.Hash,
+	prefetch uint16,
+) error {
+	fetcher := t.newFetcherSyncIterate(key, prefetch)
+	keyBitLength, err := key.BitLength()
+	if err != nil {
+		return err
+	}
+
+	type pending struct {
+		ptr      *node.Pointer
+		bitDepth node.Depth
+		// onKeyPath is true while the node is on the path selected by the key.
+		onKeyPath bool
+	}
+	// Subtrees that remain to be visited, the next one is last.
+	var stack []pending
+
+	// Locate the node, including the path from the root as the proof is anchored at the root.
+	var (
+		ptr      = t.cache.pendingRoot
+		bitDepth node.Depth
+		path     node.Key
+		// skipped is true once all keys in the current subtree sort before the key.
+		skipped bool
+	)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if ptr == nil {
+			return nil
+		}
+		if ptr.Hash.Equal(&position) {
+			break
+		}
+
+		nd, err := t.cache.derefNodePtr(ctx, ptr, fetcher)
+		if err != nil {
+			return err
+		}
+		n, ok := nd.(*node.InternalNode)
+		if !ok {
+			return nil
+		}
+		pb.Include(n)
+
+		newBitDepth := bitDepth + n.LabelBitLength
+		if !skipped {
+			if path, err = path.Merge(bitDepth, n.Label, n.LabelBitLength); err != nil {
+				return err
+			}
+			cpLength, err := key.CommonPrefixLen(keyBitLength, path, newBitDepth)
+			if err != nil {
+				return err
+			}
+			skipped = cpLength < min(keyBitLength, newBitDepth) && key.MustGetBit(cpLength)
+		}
+
+		switch {
+		case n.LeafNode != nil && n.LeafNode.Hash.Equal(&position):
+			if skipped {
+				stack = append(stack, pending{n.Right, newBitDepth, false}, pending{n.Left, newBitDepth, false})
+			}
+			ptr = n.LeafNode
+		case keyBitLength <= newBitDepth:
+			return nil
+		case key.MustGetBit(newBitDepth):
+			ptr = n.Right
+		default:
+			if skipped {
+				stack = append(stack, pending{n.Right, newBitDepth, false})
+			}
+			ptr = n.Left
+		}
+		bitDepth = newBitDepth
+	}
+	stack = append(stack, pending{ptr, bitDepth, true})
+
+	// Visit the subtrees in the same order as such iterators.
+	for len(stack) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Always include the requested node so that the caller makes progress.
+		if pb.HasNode(position) && pb.Size() >= legacySeekChunkSize {
+			break
+		}
+
+		p := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		nd, err := t.cache.derefNodePtr(ctx, p.ptr, fetcher)
+		if err != nil {
+			if pb.HasNode(position) {
+				// Nodes after the requested one only save round trips, so return the proof as is
+				// instead. Fetching them from a remote syncer can fail as it is not their key that
+				// is used, and the caller requests them itself if needed.
+				break
+			}
+			return err
+		}
+		pb.Include(nd)
+
+		n, ok := nd.(*node.InternalNode)
+		if !ok {
+			continue
+		}
+		if n.LeafNode != nil {
+			pb.Include(n.LeafNode.Node)
+		}
+
+		newBitDepth := p.bitDepth + n.LabelBitLength
+		switch {
+		case !p.onKeyPath || keyBitLength <= newBitDepth:
+			stack = append(stack, pending{n.Right, newBitDepth, false}, pending{n.Left, newBitDepth, false})
+		case key.MustGetBit(newBitDepth):
+			stack = append(stack, pending{n.Right, newBitDepth, true})
+		default:
+			stack = append(stack, pending{n.Right, newBitDepth, false}, pending{n.Left, newBitDepth, true})
+		}
+	}
+	return nil
 }
 
 func (t *tree) newFetcherSyncIterate(key node.Key, prefetch uint16) readSyncFetcher {
@@ -262,6 +412,10 @@ func (it *treeIterator) Next() {
 }
 
 func (it *treeIterator) doNext(ptr *node.Pointer, bitDepth node.Depth, path, key node.Key, state visitState) error { // nolint: gocyclo
+	if err := it.ctx.Err(); err != nil {
+		return err
+	}
+
 	// Dereference the node, possibly making a remote request.
 	nd, err := it.tree.cache.derefNodePtr(it.ctx, ptr, it.tree.newFetcherSyncIterate(key, it.prefetch))
 	if err != nil {
@@ -303,19 +457,36 @@ func (it *treeIterator) doNext(ptr *node.Pointer, bitDepth node.Depth, path, key
 			return k.AppendBit(newBitDepth, true)
 		}
 
-		// Check if the key is longer than the current path but lexicographically smaller. In this
-		// case everything in this subtree will be larger so we need to take the first value.
 		keyBitLength, err := key.BitLength()
 		if err != nil {
 			return err
 		}
 
-		takeFirst := newBitDepth > 0 && keyBitLength >= newBitDepth && key.Compare(newPath) < 0
+		// Check if the key diverges from the current path. In this case all keys in this subtree are
+		// smaller than the key, so the subtree can be skipped.
+		cpLength, err := key.CommonPrefixLen(keyBitLength, newPath, newBitDepth)
+		if err != nil {
+			return err
+		}
+		if cpLength < min(keyBitLength, newBitDepth) && key.MustGetBit(cpLength) {
+			return nil
+		}
+		if cpLength < newBitDepth {
+			// Otherwise, if the key does not follow the whole path, all keys in this subtree are
+			// larger than the key, so we need to take the first value. Continue with the path as the
+			// key, which all keys in this subtree are at least as large as. This makes the key select
+			// the path to any node that needs to be fetched, so that the remote syncer includes the
+			// node even when the tree above it has local modifications.
+			key, _ = newPath.MustSplit(newBitDepth, newBitDepth)
+			if keyBitLength, err = key.BitLength(); err != nil {
+				return err
+			}
+		}
 		keyNotLonger := keyBitLength <= newBitDepth
 
 		switch state {
 		case visitBefore:
-			if keyNotLonger || takeFirst {
+			if keyNotLonger {
 				// Try leaf first, since it is lexicographically smallest.
 				if ok, err := tryNext(n.LeafNode, key, visitAt); ok || err != nil {
 					return err
@@ -330,7 +501,7 @@ func (it *treeIterator) doNext(ptr *node.Pointer, bitDepth node.Depth, path, key
 				}
 			}
 
-			if !key.MustGetBit(newBitDepth) || takeFirst {
+			if !key.MustGetBit(newBitDepth) {
 				if ok, err := tryNext(n.Left, key, visitAtLeft); ok || err != nil {
 					return err
 				}

@@ -166,14 +166,24 @@ impl<'tree> TreeIterator<'tree> {
                     let bit_length = bit_depth + n.label_bit_length;
                     let new_path = path.merge(bit_depth, &n.label, n.label_bit_length);
 
-                    // Check if the key is longer than the current path but lexicographically smaller. In this
-                    // case everything in this subtree will be larger so we need to take the first value.
-                    let take_first =
-                        bit_length > 0 && key.bit_length() >= bit_length && key < new_path;
+                    // Check if the key diverges from the current path. In this case all keys in this
+                    // subtree are smaller than the key, so the subtree can be skipped.
+                    let cp_len = key.common_prefix_len(key.bit_length(), &new_path, bit_length);
+                    if cp_len < key.bit_length().min(bit_length) && key.get_bit(cp_len) {
+                        return Ok(());
+                    }
+                    if cp_len < bit_length {
+                        // Otherwise, if the key does not follow the whole path, all keys in this
+                        // subtree are larger than the key, so we need to take the first value.
+                        // Continue with the path as the key, which all keys in this subtree are at
+                        // least as large as. This makes the key select the path to any node that
+                        // needs to be fetched, so that the remote syncer includes the node even
+                        // when the tree above it has local modifications.
+                        key = new_path.split(bit_length, bit_length).0;
+                    }
 
                     // Does lookup key end here? Look into LeafNode.
-                    if (state == VisitState::Before
-                        && (key.bit_length() <= bit_length || take_first))
+                    if (state == VisitState::Before && key.bit_length() <= bit_length)
                         || state == VisitState::At
                     {
                         if state == VisitState::Before {
@@ -206,7 +216,7 @@ impl<'tree> TreeIterator<'tree> {
                     }
 
                     // Continue recursively based on a bit value.
-                    if (state == VisitState::At && (!key.get_bit(bit_length) || take_first))
+                    if (state == VisitState::At && !key.get_bit(bit_length))
                         || state == VisitState::AtLeft
                     {
                         if state == VisitState::At {
@@ -362,10 +372,13 @@ pub(super) mod test {
     use rustc_hex::FromHex;
 
     use super::{super::tree_test::generate_key_value_pairs_ex, *};
-    use crate::storage::mkvs::{
-        interop::{Driver, ProtocolServer},
-        sync::{NoopReadSyncer, StatsCollector},
-        Iterator, OverlayTree, RootType,
+    use crate::{
+        common::crypto::hash::Hash,
+        storage::mkvs::{
+            interop::{Driver, ProtocolServer},
+            sync::{NoopReadSyncer, StatsCollector},
+            Iterator, OverlayTree, RootType,
+        },
     };
 
     #[test]
@@ -604,6 +617,270 @@ pub(super) mod test {
         // We require multiple fetches as we can only store a limited amount of
         // results per fetch due to the cache being too small.
         assert_eq!(2, stats.sync_iterate_count, "sync_iterate_count");
+    }
+
+    #[test]
+    fn test_iterator_seek_skips_subtrees() {
+        let server = ProtocolServer::new(None);
+
+        let mut tree = OverlayTree::new(
+            Tree::builder()
+                .with_capacity(0, 0)
+                .with_root_type(RootType::State)
+                .build(Box::new(NoopReadSyncer)),
+        );
+
+        // Many keys under prefix 0x40 and a few keys under prefix 0x60.
+        for i in 0u64..1000 {
+            let mut key = vec![0x40];
+            key.extend_from_slice(Hash::digest_bytes(&i.to_be_bytes()).as_ref());
+            tree.insert(&key, b"value").unwrap();
+        }
+        tree.insert(&[0x60, 0x01], b"value").unwrap();
+        tree.insert(&[0x60, 0x02], b"value").unwrap();
+
+        let (write_log, hash) = tree.commit_both(Default::default(), 0).expect("commit");
+        server.apply(&write_log, hash, Default::default(), 0);
+
+        // Seeking to keys that sort after all keys under prefix 0x40 must not visit that subtree.
+        let mut long_seek = vec![0x40];
+        long_seek.extend_from_slice(&[0xff; 33]);
+        for seek in [vec![0x41], vec![0x5f], long_seek] {
+            let stats = StatsCollector::new(server.read_sync());
+            let remote_tree = Tree::builder()
+                .with_capacity(0, 0)
+                .with_root(Root {
+                    root_type: RootType::State,
+                    hash,
+                    ..Default::default()
+                })
+                .build(Box::new(stats));
+
+            let mut it = remote_tree.iter();
+            it.seek(&seek);
+            assert!(it.error().is_none(), "seek should not error");
+            assert_eq!(
+                Some(vec![0x60, 0x01]),
+                it.get_key().clone(),
+                "iterator should be at the next key"
+            );
+            drop(it);
+
+            // Only the nodes along the path should have been fetched.
+            let cache = remote_tree.cache.borrow();
+            assert!(
+                cache.stats().internal_node_count < 50,
+                "seek should not fetch the skipped subtree ({} internal nodes)",
+                cache.stats().internal_node_count
+            );
+            let stats = cache
+                .get_read_syncer()
+                .as_any()
+                .downcast_ref::<StatsCollector>()
+                .expect("stats");
+            assert_eq!(1, stats.sync_iterate_count, "sync_iterate_count");
+        }
+    }
+
+    #[test]
+    fn test_iterator_seek_random() {
+        // Simple deterministic xorshift PRNG.
+        let mut state: u64 = 0x9e3779b97f4a7c15;
+        let mut next_rand = |n: usize| -> usize {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        // Use short keys over a small alphabet so that many keys share prefixes or are prefixes of
+        // other keys.
+        let mut random_key = || -> Vec<u8> {
+            (0..next_rand(4))
+                .map(|_| [0x00, 0x0f, 0x80, 0xf0, 0xff][next_rand(5)])
+                .collect()
+        };
+
+        let mut tree = Tree::builder()
+            .with_capacity(0, 0)
+            .with_root_type(RootType::State)
+            .build(Box::new(NoopReadSyncer));
+        let mut keys = std::collections::BTreeSet::new();
+        for _ in 0..300 {
+            let key = random_key();
+            tree.insert(&key, b"value").unwrap();
+            keys.insert(key);
+        }
+
+        for _ in 0..500 {
+            let seek = random_key();
+            let expected: Vec<Vec<u8>> = keys.range(seek.clone()..).cloned().collect();
+
+            let mut it = tree.iter();
+            it.seek(&seek);
+            let actual: Vec<Vec<u8>> = it.by_ref().map(|(key, _)| key).collect();
+            assert!(it.error().is_none(), "iterator should not error");
+            assert_eq!(expected, actual, "keys after seek {:?}", seek);
+        }
+    }
+
+    /// Commit a tree with the given keys and make its root available to the protocol server.
+    fn apply_remote_tree<'a>(
+        server: &ProtocolServer,
+        keys: impl IntoIterator<Item = &'a Vec<u8>>,
+    ) -> Hash {
+        let mut tree = OverlayTree::new(
+            Tree::builder()
+                .with_capacity(0, 0)
+                .with_root_type(RootType::State)
+                .build(Box::new(NoopReadSyncer)),
+        );
+        for key in keys {
+            tree.insert(key, b"value").unwrap();
+        }
+        let (write_log, hash) = tree.commit_both(Default::default(), 0).expect("commit");
+        server.apply(&write_log, hash, Default::default(), 0);
+        hash
+    }
+
+    #[test]
+    fn test_iterator_remote_modified() {
+        let server = ProtocolServer::new(None);
+
+        for (keys, cached, removed, seek, expected) in [
+            // Removing the key of the root's leaf keeps the root, but both of its children remain
+            // unresolved while the root is dirty.
+            (
+                &[&b"a"[..], b"a\x00", b"a\x80"][..],
+                &b"a"[..],
+                &b"a"[..],
+                &b"a\x00"[..],
+                &[&b"a\x00"[..], b"a\x80"][..],
+            ),
+            // The seek key diverges from the path of a dirty internal node towards smaller keys.
+            (
+                &[&b"ab"[..], b"ab\x00", b"ab\x80", b"z"][..],
+                &b"ab"[..],
+                &b"ab"[..],
+                &b"a\x00\x80"[..],
+                &[&b"ab\x00"[..], b"ab\x80", b"z"][..],
+            ),
+        ] {
+            let keys: Vec<Vec<u8>> = keys.iter().map(|key| key.to_vec()).collect();
+            let hash = apply_remote_tree(&server, &keys);
+
+            let mut remote_tree = Tree::builder()
+                .with_root(Root {
+                    root_type: RootType::State,
+                    hash,
+                    ..Default::default()
+                })
+                .build(server.read_sync());
+            remote_tree.get(cached).expect("get");
+            remote_tree.remove(removed).expect("remove");
+
+            // Iterating before committing needs to fetch the clean subtrees of the dirty root.
+            let mut it = remote_tree.iter();
+            it.seek(seek);
+            let actual: Vec<Vec<u8>> = it.by_ref().map(|(key, _)| key).collect();
+            assert!(
+                it.error().is_none(),
+                "iterator should not error: {:?}",
+                it.error()
+            );
+            let expected: Vec<Vec<u8>> = expected.iter().map(|key| key.to_vec()).collect();
+            assert_eq!(expected, actual, "keys after seek {:?}", seek);
+        }
+    }
+
+    #[test]
+    fn test_iterator_remote_modified_random() {
+        // Simple deterministic xorshift PRNG.
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self, n: usize) -> usize {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % n as u64) as usize
+            }
+
+            fn key(&mut self, max_len: usize, alphabet: &[u8]) -> Vec<u8> {
+                (0..self.next(max_len + 1))
+                    .map(|_| alphabet[self.next(alphabet.len())])
+                    .collect()
+            }
+        }
+        let mut rng = Rng(0x9e3779b97f4a7c15);
+
+        // Use short keys over a small alphabet so that many keys share prefixes or are prefixes of
+        // other keys, and seek keys over a larger alphabet so that they often diverge from the
+        // path within the label of an internal node.
+        let key_alphabet = [0x00, 0x0f, 0x80, 0xf0, 0xff];
+        let seek_alphabet = [0x00, 0x01, 0x0f, 0x10, 0x7f, 0x80, 0x81, 0xf0, 0xf1, 0xff];
+
+        let server = ProtocolServer::new(None);
+        let host_keys: std::collections::BTreeSet<Vec<u8>> =
+            (0..200).map(|_| rng.key(4, &key_alphabet)).collect();
+        let hash = apply_remote_tree(&server, &host_keys);
+
+        for round in 0..100 {
+            // Modify a remote tree without committing, using a small leaf cache so that leaves
+            // that are not part of the modified paths get evicted.
+            let mut remote_tree = Tree::builder()
+                .with_capacity(0, 64)
+                .with_root(Root {
+                    root_type: RootType::State,
+                    hash,
+                    ..Default::default()
+                })
+                .build(server.read_sync());
+            let mut keys = host_keys.clone();
+            for _ in 0..=rng.next(40) {
+                let mut key = rng.key(4, &key_alphabet);
+                if !keys.is_empty() && rng.next(2) == 0 {
+                    // Use an existing key.
+                    key = keys.iter().nth(rng.next(keys.len())).unwrap().clone();
+                }
+                let exists = keys.contains(&key);
+
+                match rng.next(3) {
+                    0 => {
+                        let value = remote_tree.get(&key).expect("get");
+                        assert_eq!(exists, value.is_some(), "get {:?} in round {}", key, round);
+                    }
+                    1 => {
+                        remote_tree.remove(&key).expect("remove");
+                        keys.remove(&key);
+                    }
+                    _ => {
+                        remote_tree.insert(&key, b"value").expect("insert");
+                        keys.insert(key);
+                    }
+                }
+            }
+
+            for _ in 0..20 {
+                let seek = rng.key(5, &seek_alphabet);
+                let expected: Vec<Vec<u8>> = keys.range(seek.clone()..).cloned().collect();
+
+                let mut it = remote_tree.iter();
+                it.set_prefetch([0, 3][rng.next(2)]);
+                it.seek(&seek);
+                let actual: Vec<Vec<u8>> = it.by_ref().map(|(key, _)| key).collect();
+                assert!(
+                    it.error().is_none(),
+                    "iterator should not error after seek {:?} in round {}: {:?}",
+                    seek,
+                    round,
+                    it.error()
+                );
+                assert_eq!(
+                    expected, actual,
+                    "keys after seek {:?} in round {}",
+                    seek, round
+                );
+            }
+        }
     }
 
     pub(in super::super) fn test_iterator_with<I: mkvs::Iterator>(

@@ -102,6 +102,9 @@ func (s *ImmutableState) runtimesWithRoundTimeouts(ctx context.Context, height *
 			heights = append(heights, decHeight)
 		}
 	}
+	if it.Err() != nil {
+		return nil, nil, api.UnavailableStateError(it.Err())
+	}
 	return runtimeIDs, heights, nil
 }
 
@@ -335,6 +338,9 @@ func (s *ImmutableState) PastRoundRoots(ctx context.Context, runtimeID common.Na
 
 		ret[round] = roots
 	}
+	if it.Err() != nil {
+		return nil, api.UnavailableStateError(it.Err())
+	}
 
 	return ret, nil
 }
@@ -344,7 +350,7 @@ func (s *ImmutableState) PastRoundRoots(ctx context.Context, runtimeID common.Na
 //
 // This is more efficient than calling len(PastRoundRoots(runtimeID)), as it
 // avoids deserialization.
-func (s *ImmutableState) PastRoundRootsCount(ctx context.Context, runtimeID common.Namespace) uint64 {
+func (s *ImmutableState) PastRoundRootsCount(ctx context.Context, runtimeID common.Namespace) (uint64, error) {
 	it := s.state.NewIterator(ctx)
 	defer it.Close()
 
@@ -366,8 +372,11 @@ func (s *ImmutableState) PastRoundRootsCount(ctx context.Context, runtimeID comm
 
 		count++
 	}
+	if it.Err() != nil {
+		return 0, api.UnavailableStateError(it.Err())
+	}
 
-	return count
+	return count, nil
 }
 
 // MutableState is the mutable roothash state wrapper.
@@ -448,7 +457,10 @@ func (s *MutableState) ShrinkPastRoots(ctx context.Context, maxStoredRoots uint6
 
 	for _, r := range runtimes {
 		id := r.Runtime.ID
-		numStoredRoots := s.PastRoundRootsCount(ctx, id)
+		numStoredRoots, err := s.PastRoundRootsCount(ctx, id)
+		if err != nil {
+			return err
+		}
 		if numStoredRoots <= maxStoredRoots {
 			// Nothing to delete.
 			continue
@@ -480,7 +492,11 @@ func (s *MutableState) ShrinkPastRoots(ctx context.Context, maxStoredRoots uint6
 
 			keysToRemove = append(keysToRemove, it.Key())
 		}
+		err = it.Err()
 		it.Close()
+		if err != nil {
+			return api.UnavailableStateError(err)
+		}
 
 		for _, key := range keysToRemove {
 			if err := s.ms.Remove(ctx, key); err != nil {
@@ -551,6 +567,9 @@ func (s *MutableState) RemoveExpiredEvidence(ctx context.Context, runtimeID comm
 			break
 		}
 		toDelete = append(toDelete, it.Key())
+	}
+	if it.Err() != nil {
+		return api.UnavailableStateError(it.Err())
 	}
 
 	for _, key := range toDelete {

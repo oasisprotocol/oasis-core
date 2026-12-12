@@ -6,12 +6,15 @@ use thiserror::Error;
 
 #[cfg(test)]
 use crate::storage::mkvs::cache::CacheStats;
-use crate::storage::mkvs::{
-    cache::{Cache, CacheExtra, CacheItem, ReadSyncFetcher},
-    sync::{merge_verified_subtree, ProofVerifier, ReadSync},
-    tree::{
-        Depth, InternalNode, Key, LeafNode, NodeBox, NodeKind, NodePointer, NodePtrRef, NodeRef,
-        Root, RootType, TreeError, Value,
+use crate::{
+    common::crypto::hash::Hash,
+    storage::mkvs::{
+        cache::{Cache, CacheExtra, CacheItem, ReadSyncFetcher},
+        sync::{merge_verified_subtree, ProofVerifier, ReadSync},
+        tree::{
+            Depth, InternalNode, Key, LeafNode, NodeBox, NodeKind, NodePointer, NodePtrRef,
+            NodeRef, Root, RootType, TreeError, Value,
+        },
     },
 };
 
@@ -158,6 +161,21 @@ pub struct LRUCache {
     lru_internal: LRUList<NodePointer>,
 }
 
+/// Return the pointer to the node with the given hash in the given subtree, if the node is
+/// available in the subtree.
+fn find_node(ptr: &NodePtrRef, hash: &Hash) -> Option<NodePtrRef> {
+    let node_ref = ptr.borrow().node.clone()?;
+    if ptr.borrow().hash == *hash {
+        return Some(ptr.clone());
+    }
+    if let NodeBox::Internal(ref n) = *node_ref.borrow() {
+        return [&n.leaf_node, &n.left, &n.right]
+            .iter()
+            .find_map(|child| find_node(child, hash));
+    }
+    None
+}
+
 impl LRUCache {
     /// Construct a new cache instance.
     ///
@@ -220,6 +238,7 @@ impl LRUCache {
             NodeKind::Internal => {
                 let evicted = self.lru_internal.evict_for_val(ptr.clone(), locked_ptr)?;
                 for node in evicted {
+                    assert!(node.borrow().clean, "mkvs: tried to evict dirty node");
                     self.try_remove_node(node.clone(), locked_ptr)?;
                 }
                 self.lru_internal.add(ptr);
@@ -227,6 +246,7 @@ impl LRUCache {
             NodeKind::Leaf => {
                 let evicted = self.lru_leaf.evict_for_val(ptr.clone(), locked_ptr)?;
                 for node in evicted {
+                    assert!(node.borrow().clean, "mkvs: tried to evict dirty node");
                     self.try_remove_node(node.clone(), locked_ptr)?;
                 }
                 self.lru_leaf.add(ptr);
@@ -458,7 +478,7 @@ impl Cache for LRUCache {
         // all the nodes are only contained in the subtree below ptr, or ii) it is for
         // the c.syncRoot.Hash in case it contains nodes outside the subtree.
         let ptr_hash = ptr.borrow().hash;
-        let (dst_ptr, expected_root) = if proof.untrusted_root == ptr_hash {
+        let (mut dst_ptr, expected_root) = if proof.untrusted_root == ptr_hash {
             (ptr.clone(), ptr_hash)
         } else if proof.untrusted_root == self.sync_root.hash {
             (self.pending_root.clone(), self.sync_root.hash)
@@ -471,7 +491,15 @@ impl Cache for LRUCache {
 
         // Verify proof.
         let pv = ProofVerifier;
-        let subtree = pv.verify_proof(expected_root, &proof)?;
+        let mut subtree = pv.verify_proof(expected_root, &proof)?;
+
+        if !dst_ptr.borrow().clean && ptr.borrow().clean {
+            // The proof is anchored at the sync root, but the pending root has local modifications,
+            // so the tree above the requested node may no longer match the proof. As the requested
+            // node is clean, merge only its subtree instead.
+            dst_ptr = ptr.clone();
+            subtree = find_node(&subtree, &ptr_hash).unwrap_or_else(NodePointer::null_ptr);
+        }
 
         // Merge resulting nodes.
         let mut merged_nodes: Vec<NodePtrRef> = Vec::new();

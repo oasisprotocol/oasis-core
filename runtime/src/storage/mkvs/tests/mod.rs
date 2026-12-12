@@ -4,6 +4,11 @@ use std::fmt;
 use base64::prelude::*;
 use serde::Deserialize;
 
+use crate::{
+    common::crypto::hash::Hash,
+    storage::mkvs::{cache::Cache, sync::NoopReadSyncer, NodeBox, Root, RootType, Tree},
+};
+
 /// Tree operation kind.
 #[derive(Clone, Debug, Deserialize)]
 pub enum OpKind {
@@ -64,4 +69,35 @@ where
     }
 
     deserializer.deserialize_str(Base64Visitor)
+}
+
+/// Builds a tree whose nodes cannot be fetched, as if the host failed to serve them.
+pub fn unavailable_tree() -> Tree {
+    Tree::builder()
+        .with_root(Root {
+            root_type: RootType::State,
+            hash: Hash::digest_bytes(b"unavailable"),
+            ..Default::default()
+        })
+        .build(Box::new(NoopReadSyncer))
+}
+
+/// Builds a tree with the given keys and makes the root's right subtree unavailable, as if the
+/// host failed to serve it.
+pub fn tree_with_unavailable_right_subtree(keys: &[&[u8]]) -> Tree {
+    let mut tree = Tree::builder()
+        .with_capacity(0, 0)
+        .with_root_type(RootType::State)
+        .build(Box::new(NoopReadSyncer));
+    for key in keys {
+        tree.insert(key, b"value").expect("insert");
+    }
+    Tree::commit(&mut tree, Default::default(), 0).expect("commit");
+
+    let root = tree.cache.borrow().get_pending_root().borrow().get_node();
+    match *root.borrow() {
+        NodeBox::Internal(ref n) => n.right.borrow_mut().node = None,
+        NodeBox::Leaf(_) => panic!("root must be an internal node"),
+    }
+    tree
 }

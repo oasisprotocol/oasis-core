@@ -26,6 +26,14 @@ impl From<anyhow::Error> for RemoveError {
     }
 }
 
+/// Returns true iff the pointer refers to an existing node, without fetching it.
+///
+/// This must be consistent with `deref_node_ptr`, which returns no node for all other pointers.
+fn has_node(ptr: &NodePtrRef) -> bool {
+    let ptr = ptr.borrow();
+    ptr.node.is_some() || (ptr.clean && !ptr.is_null())
+}
+
 impl Tree {
     /// Remove entry with given key, returning the value at the key if the key was previously
     /// in the database.
@@ -88,6 +96,20 @@ impl Tree {
                     // needed.
                     let bit_length = bit_depth + n.label_bit_length;
 
+                    if !n.clean
+                        && !key.has_prefix_at(
+                            key.bit_length(),
+                            bit_depth,
+                            &n.label,
+                            n.label_bit_length,
+                        )
+                    {
+                        // A key that does not continue with the label of a node with local
+                        // modifications is not stored in this subtree, and a remote syncer may not
+                        // be able to locate its children with the key (see _get).
+                        return Ok((ptr, false, None));
+                    }
+
                     if key.bit_length() < bit_length {
                         // Lookup key is too short for the current n.Label, so it doesn't exist.
                         return Ok((ptr, false, None));
@@ -112,7 +134,6 @@ impl Tree {
                         n.left = new_child;
                     }
 
-                    // Fetch and check the remaining children.
                     // NOTE: The leaf node is always included with the internal node.
                     let leaf_ptr = n.leaf_node.borrow();
                     if !leaf_ptr.is_null() && leaf_ptr.node.is_none() {
@@ -124,16 +145,50 @@ impl Tree {
                     }
                     remaining_leaf = leaf_ptr.node.clone();
                     drop(leaf_ptr);
-                    remaining_left = self
-                        .cache
-                        .borrow_mut()
-                        .deref_node_ptr(n.left.clone(), Some(FetcherSyncGet::new(key, true)))
-                        .map_err(|error| RemoveError { changed, error })?;
-                    remaining_right = self
-                        .cache
-                        .borrow_mut()
-                        .deref_node_ptr(n.right.clone(), Some(FetcherSyncGet::new(key, true)))
-                        .map_err(|error| RemoveError { changed, error })?;
+
+                    // The branch can only collapse when the removal emptied a child and at most
+                    // one child remains, so avoid fetching the remaining children otherwise.
+                    let child_emptied = if key.bit_length() == bit_length {
+                        !has_node(&n.leaf_node)
+                    } else if key.get_bit(bit_length) {
+                        !has_node(&n.right)
+                    } else {
+                        !has_node(&n.left)
+                    };
+                    let children = [&n.leaf_node, &n.left, &n.right]
+                        .iter()
+                        .filter(|ptr| has_node(ptr))
+                        .count();
+                    if !changed || !child_emptied || children > 1 {
+                        // Two or more children including leaf_node remain, just mark dirty bit.
+                        if changed {
+                            n.clean = false;
+                            ptr.borrow_mut().clean = false;
+                            // No longer eligible for eviction as it is dirty.
+                            self.cache
+                                .borrow_mut()
+                                .rollback_node(ptr.clone(), NodeKind::Internal);
+                        }
+                        return Ok((ptr, changed, old_val));
+                    }
+
+                    // Fetch the remaining child, if any.
+                    remaining_left = if has_node(&n.left) {
+                        self.cache
+                            .borrow_mut()
+                            .deref_node_ptr(n.left.clone(), Some(FetcherSyncGet::new(key, true)))
+                            .map_err(|error| RemoveError { changed, error })?
+                    } else {
+                        None
+                    };
+                    remaining_right = if has_node(&n.right) {
+                        self.cache
+                            .borrow_mut()
+                            .deref_node_ptr(n.right.clone(), Some(FetcherSyncGet::new(key, true)))
+                            .map_err(|error| RemoveError { changed, error })?
+                    } else {
+                        None
+                    };
                 } else {
                     unreachable!("node kind is Internal");
                 }
@@ -189,6 +244,17 @@ impl Tree {
                                         inode.clean = false;
                                         node_ptr.borrow_mut().clean = false;
                                     }
+                                    // No longer eligible for eviction as it is dirty.
+                                    self.cache
+                                        .borrow_mut()
+                                        .rollback_node(node_ptr.clone(), NodeKind::Internal);
+                                } else {
+                                    // The leaf moves closer to the root, where a remote syncer
+                                    // cannot locate it in the synced tree, so it must not be
+                                    // evicted until it is committed.
+                                    self.cache
+                                        .borrow_mut()
+                                        .rollback_node(node_ptr.clone(), NodeKind::Leaf);
                                 }
                             }
 
