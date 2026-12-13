@@ -128,15 +128,7 @@ func (t *tree) doInsert( // nolint: gocyclo
 			}
 
 			if !n.LeafNode.IsClean() || !n.Left.IsClean() || !n.Right.IsClean() {
-				if n.Clean {
-					// Node was clean so old node is eligible for removal.
-					t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr.ExtractUnchecked())
-				}
-
-				n.Clean = false
-				ptr.SetDirty()
-				// No longer eligible for eviction as it is dirty.
-				t.cache.rollbackNode(ptr)
+				t.markInternalDirty(ptr, n)
 			}
 
 			result.newRoot = ptr
@@ -149,15 +141,7 @@ func (t *tree) doInsert( // nolint: gocyclo
 		n.Label = labelSuffix
 		n.LabelBitLength = n.LabelBitLength - cpLength
 
-		if n.Clean {
-			// Node was clean so old node is eligible for removal.
-			t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr.ExtractUnchecked())
-		}
-
-		n.Clean = false
-		ptr.SetDirty()
-		// No longer eligible for eviction as it is dirty.
-		t.cache.rollbackNode(ptr)
+		t.markInternalDirty(ptr, n)
 
 		newLeaf := t.cache.newLeafNode(key, val)
 		var leafNode, left, right *node.Pointer

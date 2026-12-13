@@ -177,24 +177,6 @@ impl<'tree, T: mkvs::FallibleMKVS> OverlayTreeIterator<'tree, T> {
         }
     }
 
-    /// Returns true iff the current item is taken from the inner iterator.
-    fn inner_is_current(&mut self) -> bool {
-        if self.inner_pending.is_some() || !self.inner.is_valid() {
-            return false;
-        }
-        let i_key = self.inner.get_key().as_ref().expect("inner.is_valid");
-        if self.tree.dirty.contains(i_key) {
-            // The overlay has the current state of the entry, and its next item comes first (see
-            // update_iterator_position).
-            return false;
-        }
-        // Overlay keys are always dirty, so they cannot be equal to the key.
-        match self.overlay.peek() {
-            Some((o_key, _)) => i_key < *o_key,
-            None => true,
-        }
-    }
-
     /// Returns true iff the next overlay item is the first item at or after (if `inclusive`) or
     /// after `key`, regardless of the entries of the inner iterator.
     ///
@@ -227,76 +209,52 @@ impl<'tree, T: mkvs::FallibleMKVS> OverlayTreeIterator<'tree, T> {
             }
         }
 
-        // Skip over any dirty entries from the inner iterator, as the overlay has their current state.
-        // Stop at an entry if the next overlay item does not sort after it or is the next item after
-        // it (see overlay_known), as that item is the next one regardless of the entries that follow
-        // in the inner iterator, and fetching them could fail. The entry is skipped once the entries
-        // after it are needed.
-        let tree = self.tree;
-        loop {
-            if self.inner_pending.is_some() || !self.inner.is_valid() {
+        self.key = None;
+        self.value = None;
+
+        // A known overlay item can be emitted without moving the inner cursor.
+        while !overlay_known && self.inner.error().is_none() && self.inner.is_valid() {
+            let inner_key = self.inner.get_key().as_ref().expect("inner.is_valid");
+            let overlay_key = self.overlay.peek().map(|(key, _)| *key);
+            if overlay_key.is_some_and(|key| key < inner_key) {
                 break;
             }
-            let i_key = self.inner.get_key().as_ref().expect("inner.is_valid");
-            if !tree.dirty.contains(i_key) {
-                break;
+
+            // Consume a clean entry now, but defer the read past it.
+            let replaced = overlay_key == Some(inner_key);
+            if !replaced && !self.tree.dirty.contains(inner_key) {
+                self.key = self.inner.get_key().clone();
+                self.value = self.inner.get_value().clone();
+                self.inner_pending = Some(InnerOp::Next);
+                return;
             }
-            if matches!(
-                self.overlay.peek(),
-                Some((o_key, _)) if *o_key <= i_key
-                    || only_dirty_between(&tree.dirty, i_key, o_key, i_key.len() + 1)
-            ) {
+
+            // Stop if we already know the replacement or the first item after a deletion.
+            if replaced
+                || overlay_key.is_some_and(|key| {
+                    only_dirty_between(&self.tree.dirty, inner_key, key, inner_key.len() + 1)
+                })
+            {
+                self.inner_pending = Some(InnerOp::Next);
                 break;
             }
             self.inner.next();
         }
-
         if self.inner.error().is_some() {
-            // The inner iterator failed, so it is not known which items it would have returned.
-            // Stop instead of only returning items from the overlay.
-            self.key = None;
-            self.value = None;
             return;
         }
-
-        if self.inner_is_current() {
-            // Key of inner iterator is smaller than the key of the overlay iterator.
-            self.key = self.inner.get_key().clone();
-            self.value = self.inner.get_value().clone();
-        } else if let Some((o_key, o_value)) = self.overlay.peek() {
-            // Key of overlay iterator is smaller than or equal to the key of the inner iterator.
-            self.key = Some(o_key.to_vec());
-            self.value = Some(o_value.to_vec());
-        } else {
-            // Both iterators are invalid.
-            self.key = None;
-            self.value = None;
+        if let Some((key, value)) = self.overlay.next() {
+            self.key = Some(key.clone());
+            self.value = Some(value.clone());
         }
     }
 
-    fn next(&mut self) {
-        let Some(key) = self.key.take() else {
-            // There is no current item to move past.
-            return;
-        };
-
-        if self.inner_is_current() {
-            // Defer advancing the inner iterator, as the next item may be known without it.
-            self.inner_pending = Some(InnerOp::Next);
-        } else {
-            self.overlay.next();
-            // The inner iterator may be positioned at a dirty entry that does not sort after the
-            // current item, which it then needs to be advanced past.
-            if self.inner_pending.is_none()
-                && self.inner.is_valid()
-                && self.inner.get_key().as_ref().expect("inner.is_valid") <= &key
-            {
-                self.inner_pending = Some(InnerOp::Next);
-            }
-        }
-
-        let overlay_known = self.overlay_known(&key, false);
-        self.update_iterator_position(overlay_known);
+    fn advance(&mut self) -> Option<(Vec<u8>, Vec<u8>)> {
+        let key = self.key.take()?;
+        let value = self.value.take().expect("iterator is valid");
+        let known = self.overlay_known(&key, false);
+        self.update_iterator_position(known);
+        Some((key, value))
     }
 }
 
@@ -304,17 +262,7 @@ impl<T: mkvs::FallibleMKVS> Iterator for OverlayTreeIterator<'_, T> {
     type Item = (Vec<u8>, Vec<u8>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        use mkvs::Iterator;
-
-        if !self.is_valid() {
-            return None;
-        }
-
-        let key = self.key.as_ref().expect("iterator is valid").clone();
-        let value = self.value.as_ref().expect("iterator is valid").clone();
-        OverlayTreeIterator::next(self);
-
-        Some((key, value))
+        self.advance()
     }
 }
 
@@ -361,7 +309,7 @@ impl<T: mkvs::FallibleMKVS> mkvs::Iterator for OverlayTreeIterator<'_, T> {
     }
 
     fn next(&mut self) {
-        OverlayTreeIterator::next(self)
+        self.advance();
     }
 }
 

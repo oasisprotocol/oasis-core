@@ -157,23 +157,13 @@ func (t *tree) doRemove(
 			return nil, changed, nil, errLeafNodeMissing
 		}
 
-		// The branch can only collapse when the removal emptied a child and at most one child
-		// remains, so avoid fetching the remaining children otherwise.
-
-		if !changed || hasNode(newChild) || countNodes(n.LeafNode, n.Left, n.Right) > 1 {
-			if changed {
-				if n.Clean {
-					// Node was clean so old node is eligible for removal.
-					t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr.ExtractUnchecked())
-				}
-
-				n.Clean = false
-				ptr.SetDirty()
-				// No longer eligible for eviction as it is dirty.
-				t.cache.rollbackNode(ptr)
-			}
-
-			return ptr, changed, existing, nil
+		if !changed {
+			return ptr, false, existing, nil
+		}
+		// Collapse only when a child was emptied and at most one child remains.
+		if hasNode(newChild) || countNodes(n.LeafNode, n.Left, n.Right) > 1 {
+			t.markInternalDirty(ptr, n)
+			return ptr, true, existing, nil
 		}
 
 		newPtr, err := t.collapseBranch(ctx, ptr, n, key)
@@ -206,70 +196,39 @@ func (t *tree) collapseBranch(
 	n *node.InternalNode,
 	key node.Key,
 ) (*node.Pointer, error) {
-	// Fetch the remaining child, if any.
-	var remainingLeaf, remainingLeft, remainingRight node.Node
-	var err error
-	if n.LeafNode != nil {
-		remainingLeaf = n.LeafNode.Node
-	}
-	if hasNode(n.Left) {
-		remainingLeft, err = t.cache.derefNodePtr(ctx, n.Left, t.newFetcherSyncGet(key, true))
-		if err != nil {
-			return nil, err
-		}
-	}
-	if hasNode(n.Right) {
-		remainingRight, err = t.cache.derefNodePtr(ctx, n.Right, t.newFetcherSyncGet(key, true))
-		if err != nil {
-			return nil, err
-		}
+	// The caller has already checked that at most one child survives.
+	var slot **node.Pointer
+	switch {
+	case n.LeafNode != nil:
+		slot = &n.LeafNode
+	case hasNode(n.Left):
+		slot = &n.Left
+	default:
+		slot = &n.Right // May be nil.
 	}
 
-	// Collapse the remaining child, if any, into this node's position.
-	if remainingLeaf != nil {
-		ndLeaf := n.LeafNode
-		n.LeafNode = nil
-		t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr)
-		t.cache.removeNode(ptr)
-		return ndLeaf, nil
+	survivor := *slot
+	child, err := t.cache.derefNodePtr(ctx, survivor, t.newFetcherSyncGet(key, true))
+	if err != nil {
+		return nil, err
 	}
-
-	var nodePtr *node.Pointer
-	var ndChild node.Node
-	if remainingLeft != nil {
-		nodePtr = n.Left
-		n.Left = nil
-		ndChild = remainingLeft
-	} else {
-		nodePtr = n.Right
-		n.Right = nil
-		ndChild = remainingRight
-	}
-
-	// If child is an internal node, also fix the label.
-	switch inode := ndChild.(type) {
+	switch child := child.(type) {
 	case *node.InternalNode:
-		inode.Label, err = n.Label.Merge(n.LabelBitLength, inode.Label, inode.LabelBitLength)
+		label, err := n.Label.Merge(n.LabelBitLength, child.Label, child.LabelBitLength)
 		if err != nil {
-			// The child has already been detached from this node.
 			return nil, err
 		}
-		inode.LabelBitLength += n.LabelBitLength
-		if inode.Clean {
-			// Node was clean so old node is eligible for removal.
-			t.pendingRemovedNodes = append(t.pendingRemovedNodes, nodePtr.ExtractUnchecked())
-		}
-		inode.Clean = false
-		nodePtr.SetDirty()
-		// No longer eligible for eviction as it is dirty.
-		t.cache.rollbackNode(nodePtr)
+		child.Label = label
+		child.LabelBitLength += n.LabelBitLength
+		t.markInternalDirty(survivor, child)
 	case *node.LeafNode:
-		// The leaf moves closer to the root, where a remote syncer cannot locate it in the synced
-		// tree, so it must not be evicted until it is committed.
-		t.cache.rollbackNode(nodePtr)
+		// A promoted leaf must remain resident until commit.
+		t.cache.rollbackNode(survivor)
 	}
 
+	// Detach the survivor before evicting its former parent.
+	*slot = nil
 	t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr)
 	t.cache.removeNode(ptr)
-	return nodePtr, nil
+	return survivor, nil
 }
