@@ -86,13 +86,18 @@ impl<T: ImmutableMKVS> ImmutableState<'_, T> {
 
     /// Returns the non-empty addresses from the staking ledger.
     pub fn addresses(&self) -> Result<Vec<Address>, StateError> {
-        let mut it = self.mkvs.iter();
-        it.seek(&AccountsKeyFmt::default().encode_partial(0));
+        let mut result: Vec<Address> = Vec::new();
+        super::scan(
+            self.mkvs,
+            &AccountsKeyFmt::default().encode_partial(0),
+            AccountsKeyFmt::decode,
+            |AccountsKeyFmt(addr), _| {
+                result.push(addr);
+                Ok(())
+            },
+        )?;
 
-        Ok(it
-            .map_while(|(key, _)| AccountsKeyFmt::decode(&key))
-            .map(|AccountsKeyFmt(addr)| addr)
-            .collect())
+        Ok(result)
     }
 
     /// Returns the delegation.
@@ -117,25 +122,19 @@ impl<T: ImmutableMKVS> ImmutableState<'_, T> {
     pub fn delegations(
         &self,
     ) -> Result<BTreeMap<Address, BTreeMap<Address, Delegation>>, StateError> {
-        let mut it = self.mkvs.iter();
-        it.seek(&DelegationKeyFmt::default().encode_partial(0));
-
         let mut result: BTreeMap<Address, BTreeMap<Address, Delegation>> = BTreeMap::new();
-
-        while let Some((DelegationKeyFmt((escrow_addr, delegator_addr)), value)) = it
-            .next()
-            .and_then(|(key, value)| DelegationKeyFmt::decode(&key).zip(value.into()))
-        {
-            if !result.contains_key(&escrow_addr) {
-                result.insert(escrow_addr.clone(), BTreeMap::new());
-            }
-            let inner = result.get_mut(&escrow_addr).expect("inner map must exist");
-
-            inner.insert(
-                delegator_addr,
-                cbor::from_slice(&value).map_err(|err| StateError::Unavailable(anyhow!(err)))?,
-            );
-        }
+        super::scan(
+            self.mkvs,
+            &DelegationKeyFmt::default().encode_partial(0),
+            DelegationKeyFmt::decode,
+            |DelegationKeyFmt((escrow_addr, delegator_addr)), value| {
+                result.entry(escrow_addr).or_default().insert(
+                    delegator_addr,
+                    cbor::from_slice(value).map_err(|err| StateError::Unavailable(anyhow!(err)))?,
+                );
+                Ok(())
+            },
+        )?;
 
         Ok(result)
     }
@@ -163,30 +162,25 @@ impl<T: ImmutableMKVS> ImmutableState<'_, T> {
     pub fn debonding_delegations(
         &self,
     ) -> Result<BTreeMap<Address, BTreeMap<Address, Vec<DebondingDelegation>>>, StateError> {
-        let mut it = self.mkvs.iter();
-        it.seek(&DebondingDelegationKeyFmt::default().encode_partial(0));
-
         let mut result: BTreeMap<Address, BTreeMap<Address, Vec<DebondingDelegation>>> =
             BTreeMap::new();
-
-        while let Some((DebondingDelegationKeyFmt((delegator_addr, escrow_addr, _)), value)) = it
-            .next()
-            .and_then(|(key, value)| DebondingDelegationKeyFmt::decode(&key).zip(value.into()))
-        {
-            if !result.contains_key(&escrow_addr) {
-                result.insert(escrow_addr.clone(), BTreeMap::new());
-            }
-            let inner = result.get_mut(&escrow_addr).expect("inner map must exist");
-            if !inner.contains_key(&delegator_addr) {
-                inner.insert(delegator_addr.clone(), Vec::new());
-            }
-            let in_inner = inner
-                .get_mut(&delegator_addr)
-                .expect("inner vec in inner map must exist");
-            in_inner.push(
-                cbor::from_slice(&value).map_err(|err| StateError::Unavailable(anyhow!(err)))?,
-            );
-        }
+        super::scan(
+            self.mkvs,
+            &DebondingDelegationKeyFmt::default().encode_partial(0),
+            DebondingDelegationKeyFmt::decode,
+            |DebondingDelegationKeyFmt((delegator_addr, escrow_addr, _)), value| {
+                result
+                    .entry(escrow_addr)
+                    .or_default()
+                    .entry(delegator_addr)
+                    .or_default()
+                    .push(
+                        cbor::from_slice(value)
+                            .map_err(|err| StateError::Unavailable(anyhow!(err)))?,
+                    );
+                Ok(())
+            },
+        )?;
 
         Ok(result)
     }
@@ -199,11 +193,21 @@ mod test {
         consensus::staking::{EscrowAccount, GeneralAccount, SharePool},
         storage::mkvs::{
             interop::{Fixture, ProtocolServer},
+            tests::tree_with_unavailable_right_subtree,
             Root, RootType, Tree,
         },
     };
 
     use super::*;
+
+    #[test]
+    fn test_addresses_unavailable_successor() {
+        // An account followed by a key that cannot be fetched. As the key could be another
+        // account, the scan must fail.
+        let account = AccountsKeyFmt(Address::default()).encode();
+        let mkvs = tree_with_unavailable_right_subtree(&[&account, &[0x51]]);
+        assert!(ImmutableState::new(&mkvs).addresses().is_err());
+    }
 
     #[test]
     fn test_staking_state_interop() {

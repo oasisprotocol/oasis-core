@@ -255,3 +255,88 @@ fn test_key_common_prefix_len() {
     assert_eq!(12, key.common_prefix_len(13, &vec![0xab, 0xcd], 12));
     assert_eq!(12, key.common_prefix_len(12, &vec![0xab, 0xcd], 13));
 }
+
+#[test]
+fn test_key_has_prefix_at() {
+    let key: Key = vec![0xab, 0xcd];
+    for (offset, prefix, prefix_len, expected) in [
+        (0, vec![], 0, true),
+        (16, vec![], 0, true),
+        (0, vec![0xab, 0xcd], 16, true),
+        (0, vec![0xab, 0xcc], 16, false),
+        (0, vec![0xab, 0xcc], 15, true),
+        (4, vec![0xbc], 8, true),
+        (4, vec![0xbc, 0xd0], 12, true),
+        (4, vec![0xbc, 0xd0], 13, false),
+        (5, vec![0x79, 0xa0], 11, true),
+        (5, vec![0x79, 0xa0], 12, false),
+        (8, vec![0xcd], 8, true),
+        (8, vec![0xcd, 0x00], 9, false),
+        (17, vec![], 0, false),
+    ] {
+        assert_eq!(
+            expected,
+            key.has_prefix_at(16, offset, &prefix, prefix_len),
+            "prefix {:?} ({} bits) at offset {}",
+            prefix,
+            prefix_len,
+            offset
+        );
+    }
+
+    // Compare with splitting the key and computing the common prefix length.
+    struct Rng(u64);
+    impl Rng {
+        // Simple deterministic xorshift PRNG.
+        fn next(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        fn bytes(&mut self, n: usize) -> Vec<u8> {
+            // Use few distinct bytes so that keys often begin with the prefix.
+            (0..n)
+                .map(|_| [0x00, 0x0f, 0x80, 0xff][self.next(4)])
+                .collect()
+        }
+    }
+    let mut rng = Rng(0x9e3779b97f4a7c15);
+
+    for _ in 0..100000 {
+        let key: Key = {
+            let len = rng.next(6);
+            rng.bytes(len)
+        };
+        let offset = rng.next(key.bit_length() as usize + 1) as Depth;
+        let (_, suffix) = key.split(offset, key.bit_length());
+
+        // Take the prefix either from the key, so that the key begins with it at the offset up to a
+        // random bit, or at random.
+        let prefix_len = rng.next(24) as Depth;
+        let prefix: Key = if rng.next(2) == 0 {
+            let mut prefix = suffix.clone();
+            prefix.extend(rng.bytes(prefix_len.to_bytes()));
+            prefix.truncate(prefix_len.to_bytes());
+            if prefix_len > 0 && rng.next(2) == 0 {
+                let bit = rng.next(prefix_len as usize);
+                prefix[bit / 8] ^= 0x80 >> (bit % 8);
+            }
+            prefix
+        } else {
+            rng.bytes(prefix_len.to_bytes())
+        };
+
+        let cp_len = prefix.common_prefix_len(prefix_len, &suffix, key.bit_length() - offset);
+        assert_eq!(
+            cp_len == prefix_len,
+            key.has_prefix_at(key.bit_length(), offset, &prefix, prefix_len),
+            "key {:?} with prefix {:?} ({} bits) at offset {}",
+            key,
+            prefix,
+            prefix_len,
+            offset
+        );
+    }
+}

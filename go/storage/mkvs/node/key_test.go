@@ -1,6 +1,7 @@
 package node
 
 import (
+	"math/rand"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -161,4 +162,76 @@ func TestKeyCommonPrefixLen(t *testing.T) {
 	length, err = key.CommonPrefixLen(32, Key{0xab, 0xcd, 0xee, 0xff}, 32)
 	require.NoError(t, err)
 	require.Equal(t, Depth(23), length)
+}
+
+func TestKeyHasPrefixAt(t *testing.T) {
+	key := Key{0xab, 0xcd}
+	for _, tc := range []struct {
+		offset    Depth
+		prefix    Key
+		prefixLen Depth
+		expected  bool
+	}{
+		{0, Key{}, 0, true},
+		{16, Key{}, 0, true},
+		{0, Key{0xab, 0xcd}, 16, true},
+		{0, Key{0xab, 0xcc}, 16, false},
+		{0, Key{0xab, 0xcc}, 15, true},
+		{4, Key{0xbc}, 8, true},
+		{4, Key{0xbc, 0xd0}, 12, true},
+		{4, Key{0xbc, 0xd0}, 13, false},
+		{5, Key{0x79, 0xa0}, 11, true},
+		{5, Key{0x79, 0xa0}, 12, false},
+		{8, Key{0xcd}, 8, true},
+		{8, Key{0xcd, 0x00}, 9, false},
+		{17, Key{}, 0, false},
+	} {
+		hasPrefix, err := key.HasPrefixAt(16, tc.offset, tc.prefix, tc.prefixLen)
+		require.NoError(t, err)
+		require.Equal(t, tc.expected, hasPrefix, "prefix %X (%d bits) at offset %d", tc.prefix, tc.prefixLen, tc.offset)
+	}
+
+	_, err := key.HasPrefixAt(24, 0, Key{}, 0)
+	require.ErrorIs(t, err, ErrInvalidKeyLength)
+	_, err = key.HasPrefixAt(16, 0, Key{0xab}, 9)
+	require.ErrorIs(t, err, ErrInvalidKeyLength)
+
+	// Compare with splitting the key and computing the common prefix length.
+	rng := rand.New(rand.NewSource(1))
+	randomBytes := func(n int) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			// Use few distinct bytes so that keys often begin with the prefix.
+			b[i] = []byte{0x00, 0x0f, 0x80, 0xff}[rng.Intn(4)]
+		}
+		return b
+	}
+	for i := 0; i < 100000; i++ {
+		key := Key(randomBytes(rng.Intn(6)))
+		keyLen, err := key.BitLength()
+		require.NoError(t, err, "BitLength")
+		offset := Depth(rng.Intn(int(keyLen) + 1))
+		_, suffix := key.MustSplit(offset, keyLen)
+
+		// Take the prefix either from the key, so that the key begins with it at the offset up to
+		// a random bit, or at random.
+		prefixLen := Depth(rng.Intn(24))
+		var prefix Key
+		switch rng.Intn(2) {
+		case 0:
+			prefix = append(append(Key{}, suffix...), randomBytes(prefixLen.ToBytes())...)
+			prefix = prefix[:prefixLen.ToBytes()]
+			if prefixLen > 0 && rng.Intn(2) == 0 {
+				prefix = prefix.MustSetBit(Depth(rng.Intn(int(prefixLen))), rng.Intn(2) == 0)
+			}
+		default:
+			prefix = randomBytes(prefixLen.ToBytes())
+		}
+
+		cpLength, err := prefix.CommonPrefixLen(prefixLen, suffix, keyLen-offset)
+		require.NoError(t, err, "CommonPrefixLen")
+		hasPrefix, err := key.HasPrefixAt(keyLen, offset, prefix, prefixLen)
+		require.NoError(t, err, "HasPrefixAt")
+		require.Equal(t, cpLength == prefixLen, hasPrefix, "key %X with prefix %X (%d bits) at offset %d", key, prefix, prefixLen, offset)
+	}
 }
