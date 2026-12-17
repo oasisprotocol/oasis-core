@@ -50,12 +50,16 @@ func (worker *Byzantine) AddArgs(args *argBuilder) error {
 	if worker.runtime > 0 {
 		args.byzantineRuntimeID(worker.net.runtimes[worker.runtime].ID())
 	}
+
 	for _, v := range worker.net.Runtimes() {
 		if v.kind == registry.KindCompute && v.teeHardware == node.TEEHardwareIntelSGX {
+			args.debugAllowDebugEnclaves()
+			args.debugSkipQuoteVerify()
 			args.byzantineFakeSGX()
 			args.byzantineVersionFakeEnclaveID(v)
 		}
 	}
+
 	args.vec = append(args.vec, worker.extraArgs...)
 
 	return nil

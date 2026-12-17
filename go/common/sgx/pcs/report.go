@@ -34,6 +34,29 @@ type SgxReport struct {
 	raw []byte
 }
 
+// NewSgxReport creates a new SGX report.
+func NewSgxReport(
+	cpuSvn [16]byte,
+	miscSelect uint32,
+	attributes sgx.Attributes,
+	mrEnclave sgx.MrEnclave,
+	mrSigner sgx.MrSigner,
+	isvProdID uint16,
+	isvSvn uint16,
+	reportData [64]byte,
+) SgxReport {
+	return SgxReport{
+		cpuSvn:     cpuSvn,
+		miscSelect: miscSelect,
+		attributes: attributes,
+		mrEnclave:  mrEnclave,
+		mrSigner:   mrSigner,
+		isvProdID:  isvProdID,
+		isvSvn:     isvSvn,
+		reportData: reportData,
+	}
+}
+
 // MarshalBinary encodes SgxReport into byte array.
 func (r *SgxReport) MarshalBinary() ([]byte, error) {
 	rBin := []byte{}

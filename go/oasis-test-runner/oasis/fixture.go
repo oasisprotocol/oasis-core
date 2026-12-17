@@ -218,20 +218,18 @@ func (f *ValidatorFixture) Create(net *Network) (*Validator, error) {
 	}
 
 	return net.NewValidator(&ValidatorCfg{
-		NodeCfg: NodeCfg{
-			Name:                        f.Name,
-			AllowEarlyTermination:       f.AllowEarlyTermination,
-			AllowErrorTermination:       f.AllowErrorTermination,
-			LogWatcherHandlerFactories:  f.LogWatcherHandlerFactories,
-			Consensus:                   f.Consensus,
-			NoAutoStart:                 f.NoAutoStart,
-			CrashPointsProbability:      f.CrashPointsProbability,
-			SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
-			EnableProfiling:             f.EnableProfiling,
-			Entity:                      entity,
-			ExtraArgs:                   f.ExtraArgs,
-		},
-		Sentries: sentries,
+		Name:                        f.Name,
+		AllowEarlyTermination:       f.AllowEarlyTermination,
+		AllowErrorTermination:       f.AllowErrorTermination,
+		LogWatcherHandlerFactories:  f.LogWatcherHandlerFactories,
+		Consensus:                   f.Consensus,
+		NoAutoStart:                 f.NoAutoStart,
+		CrashPointsProbability:      f.CrashPointsProbability,
+		SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
+		EnableProfiling:             f.EnableProfiling,
+		Entity:                      entity,
+		ExtraArgs:                   f.ExtraArgs,
+		Sentries:                    sentries,
 	})
 }
 
@@ -438,25 +436,23 @@ func (f *KeymanagerFixture) Create(net *Network) (*Keymanager, error) {
 	}
 
 	return net.NewKeymanager(&KeymanagerCfg{
-		NodeCfg: NodeCfg{
-			Name:                        f.Name,
-			AllowEarlyTermination:       f.AllowEarlyTermination,
-			AllowErrorTermination:       f.AllowErrorTermination,
-			LogWatcherHandlerFactories:  f.LogWatcherHandlerFactories,
-			CrashPointsProbability:      f.CrashPointsProbability,
-			SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
-			EnableProfiling:             f.EnableProfiling,
-			Consensus:                   f.Consensus,
-			NoAutoStart:                 f.NoAutoStart,
-			Entity:                      entity,
-			ExtraArgs:                   f.ExtraArgs,
-		},
-		RuntimeProvisioner: f.RuntimeProvisioner,
-		Runtime:            runtime,
-		Policy:             policy,
-		SentryIndices:      f.Sentries,
-		PrivatePeerPubKeys: f.PrivatePeerPubKeys,
-		ChurpIDs:           f.ChurpIDs,
+		Name:                        f.Name,
+		AllowEarlyTermination:       f.AllowEarlyTermination,
+		AllowErrorTermination:       f.AllowErrorTermination,
+		LogWatcherHandlerFactories:  f.LogWatcherHandlerFactories,
+		CrashPointsProbability:      f.CrashPointsProbability,
+		SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
+		EnableProfiling:             f.EnableProfiling,
+		Consensus:                   f.Consensus,
+		NoAutoStart:                 f.NoAutoStart,
+		Entity:                      entity,
+		ExtraArgs:                   f.ExtraArgs,
+		RuntimeProvisioner:          f.RuntimeProvisioner,
+		Runtime:                     runtime,
+		Policy:                      policy,
+		SentryIndices:               f.Sentries,
+		PrivatePeerPubKeys:          f.PrivatePeerPubKeys,
+		ChurpIDs:                    f.ChurpIDs,
 	})
 }
 
@@ -506,23 +502,21 @@ func (f *ComputeWorkerFixture) Create(net *Network) (*Compute, error) {
 	}
 
 	return net.NewCompute(&ComputeCfg{
-		NodeCfg: NodeCfg{
-			Name:                        f.Name,
-			AllowEarlyTermination:       f.AllowEarlyTermination,
-			AllowErrorTermination:       f.AllowErrorTermination,
-			NoAutoStart:                 f.NoAutoStart,
-			CrashPointsProbability:      f.CrashPointsProbability,
-			SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
-			EnableProfiling:             f.EnableProfiling,
-			LogWatcherHandlerFactories:  f.LogWatcherHandlerFactories,
-			Consensus:                   f.Consensus,
-			Entity:                      entity,
-			ExtraArgs:                   f.ExtraArgs,
-		},
-		StorageBackend:            f.StorageBackend,
-		SentryIndices:             f.Sentries,
-		CheckpointCheckInterval:   f.CheckpointCheckInterval,
-		CheckpointParallelChunker: f.CheckpointParallelChunker,
+		Name:                        f.Name,
+		AllowEarlyTermination:       f.AllowEarlyTermination,
+		AllowErrorTermination:       f.AllowErrorTermination,
+		NoAutoStart:                 f.NoAutoStart,
+		CrashPointsProbability:      f.CrashPointsProbability,
+		SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
+		EnableProfiling:             f.EnableProfiling,
+		LogWatcherHandlerFactories:  f.LogWatcherHandlerFactories,
+		Consensus:                   f.Consensus,
+		Entity:                      entity,
+		ExtraArgs:                   f.ExtraArgs,
+		StorageBackend:              f.StorageBackend,
+		SentryIndices:               f.Sentries,
+		CheckpointCheckInterval:     f.CheckpointCheckInterval,
+		CheckpointParallelChunker:   f.CheckpointParallelChunker,
 		// The checkpoint syncing flag is intentionally flipped here.
 		// Syncing should normally be enabled, but normally disabled in tests.
 		CheckpointSyncDisabled: !f.CheckpointSyncEnabled,
@@ -565,19 +559,17 @@ func (f *ObserverFixture) Create(net *Network) (*Observer, error) {
 	}
 
 	return net.NewObserver(&ObserverCfg{
-		NodeCfg: NodeCfg{
-			Name:                        f.Name,
-			Consensus:                   f.Consensus,
-			AllowErrorTermination:       f.AllowErrorTermination,
-			AllowEarlyTermination:       f.AllowEarlyTermination,
-			NoAutoStart:                 f.NoAutoStart,
-			SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
-			Entity:                      entity,
-			ExtraArgs:                   f.ExtraArgs,
-		},
-		Runtimes:           f.Runtimes,
-		RuntimeProvisioner: f.RuntimeProvisioner,
-		RuntimeConfig:      f.RuntimeConfig,
+		Name:                        f.Name,
+		Consensus:                   f.Consensus,
+		AllowErrorTermination:       f.AllowErrorTermination,
+		AllowEarlyTermination:       f.AllowEarlyTermination,
+		NoAutoStart:                 f.NoAutoStart,
+		SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
+		Entity:                      entity,
+		ExtraArgs:                   f.ExtraArgs,
+		Runtimes:                    f.Runtimes,
+		RuntimeProvisioner:          f.RuntimeProvisioner,
+		RuntimeConfig:               f.RuntimeConfig,
 	})
 }
 
@@ -617,18 +609,16 @@ type SentryFixture struct {
 // Create instantiates the sentry node described by the fixture.
 func (f *SentryFixture) Create(net *Network) (*Sentry, error) {
 	return net.NewSentry(&SentryCfg{
-		NodeCfg: NodeCfg{
-			Name:                        f.Name,
-			NoAutoStart:                 f.NoAutoStart,
-			LogWatcherHandlerFactories:  f.LogWatcherHandlerFactories,
-			CrashPointsProbability:      f.CrashPointsProbability,
-			SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
-			EnableProfiling:             f.EnableProfiling,
-			ExtraArgs:                   f.ExtraArgs,
-		},
-		ValidatorIndices:  f.Validators,
-		ComputeIndices:    f.ComputeWorkers,
-		KeymanagerIndices: f.KeymanagerWorkers,
+		Name:                        f.Name,
+		NoAutoStart:                 f.NoAutoStart,
+		LogWatcherHandlerFactories:  f.LogWatcherHandlerFactories,
+		CrashPointsProbability:      f.CrashPointsProbability,
+		SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
+		EnableProfiling:             f.EnableProfiling,
+		ExtraArgs:                   f.ExtraArgs,
+		ValidatorIndices:            f.Validators,
+		ComputeIndices:              f.ComputeWorkers,
+		KeymanagerIndices:           f.KeymanagerWorkers,
 	})
 }
 
@@ -659,20 +649,18 @@ type ClientFixture struct {
 // Create instantiates the client node described by the fixture.
 func (f *ClientFixture) Create(net *Network) (*Client, error) {
 	return net.NewClient(&ClientCfg{
-		NodeCfg: NodeCfg{
-			Name:                        f.Name,
-			Consensus:                   f.Consensus,
-			AllowErrorTermination:       f.AllowErrorTermination,
-			AllowEarlyTermination:       f.AllowEarlyTermination,
-			NoAutoStart:                 f.NoAutoStart,
-			SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
-			EnableProfiling:             f.EnableProfiling,
-			ExtraArgs:                   f.ExtraArgs,
-		},
-		Runtimes:           f.Runtimes,
-		RuntimeProvisioner: f.RuntimeProvisioner,
-		RuntimeConfig:      f.RuntimeConfig,
-		BatchSize:          f.BatchSize,
+		Name:                        f.Name,
+		Consensus:                   f.Consensus,
+		AllowErrorTermination:       f.AllowErrorTermination,
+		AllowEarlyTermination:       f.AllowEarlyTermination,
+		NoAutoStart:                 f.NoAutoStart,
+		SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
+		EnableProfiling:             f.EnableProfiling,
+		ExtraArgs:                   f.ExtraArgs,
+		Runtimes:                    f.Runtimes,
+		RuntimeProvisioner:          f.RuntimeProvisioner,
+		RuntimeConfig:               f.RuntimeConfig,
+		BatchSize:                   f.BatchSize,
 	})
 }
 
@@ -698,18 +686,16 @@ type StatelessClientFixture struct {
 // Create instantiates the compute worker described by the fixture.
 func (f *StatelessClientFixture) Create(net *Network) (*StatelessClient, error) {
 	return net.NewStatelessClient(&StatelessClientCfg{
-		NodeCfg: NodeCfg{
-			Name:                        f.Name,
-			AllowEarlyTermination:       f.AllowEarlyTermination,
-			AllowErrorTermination:       f.AllowErrorTermination,
-			NoAutoStart:                 f.NoAutoStart,
-			SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
-			Consensus:                   f.Consensus,
-			ExtraArgs:                   f.ExtraArgs,
-		},
-		Runtimes:           f.Runtimes,
-		RuntimeProvisioner: f.RuntimeProvisioner,
-		RuntimeConfig:      f.RuntimeConfig,
+		Name:                        f.Name,
+		AllowEarlyTermination:       f.AllowEarlyTermination,
+		AllowErrorTermination:       f.AllowErrorTermination,
+		NoAutoStart:                 f.NoAutoStart,
+		SupplementarySanityInterval: f.Consensus.SupplementarySanityInterval,
+		Consensus:                   f.Consensus,
+		ExtraArgs:                   f.ExtraArgs,
+		Runtimes:                    f.Runtimes,
+		RuntimeProvisioner:          f.RuntimeProvisioner,
+		RuntimeConfig:               f.RuntimeConfig,
 	})
 }
 
@@ -745,21 +731,19 @@ func (f *ByzantineFixture) Create(net *Network) (*Byzantine, error) {
 	}
 
 	return net.NewByzantine(&ByzantineCfg{
-		NodeCfg: NodeCfg{
-			Name:                                     f.Name,
-			DisableDefaultLogWatcherHandlerFactories: !f.EnableDefaultLogWatcherHandlerFactories,
-			LogWatcherHandlerFactories:               f.LogWatcherHandlerFactories,
-			Consensus:                                f.Consensus,
-			EnableProfiling:                          f.EnableProfiling,
-			AllowEarlyTermination:                    true,
-			Entity:                                   entity,
-		},
-		Script:           f.Script,
-		ExtraArgs:        f.ExtraArgs,
-		IdentitySeed:     f.IdentitySeed,
-		ActivationEpoch:  f.ActivationEpoch,
-		Runtime:          f.Runtime,
-		ForceElectParams: f.ForceElectParams,
+		Name:                                     f.Name,
+		DisableDefaultLogWatcherHandlerFactories: !f.EnableDefaultLogWatcherHandlerFactories,
+		LogWatcherHandlerFactories:               f.LogWatcherHandlerFactories,
+		Consensus:                                f.Consensus,
+		EnableProfiling:                          f.EnableProfiling,
+		AllowEarlyTermination:                    true,
+		Entity:                                   entity,
+		Script:                                   f.Script,
+		ExtraArgs:                                f.ExtraArgs,
+		IdentitySeed:                             f.IdentitySeed,
+		ActivationEpoch:                          f.ActivationEpoch,
+		Runtime:                                  f.Runtime,
+		ForceElectParams:                         f.ForceElectParams,
 	})
 }
 
@@ -821,7 +805,8 @@ func resolveRuntimeOfKind(net *Network, index int, kind registry.RuntimeKind) (*
 		return nil, err
 	}
 	if runtime.kind != kind {
-		return nil, fmt.Errorf("runtime %d has an incorrect kind (expected: %s got: %s)",
+		return nil, fmt.Errorf(
+			"runtime %d has an incorrect kind (expected: %s got: %s)",
 			index,
 			kind,
 			runtime.kind,

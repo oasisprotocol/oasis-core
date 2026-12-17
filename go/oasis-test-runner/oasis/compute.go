@@ -12,7 +12,9 @@ import (
 
 	"github.com/oasisprotocol/oasis-core/go/common"
 	"github.com/oasisprotocol/oasis-core/go/common/crypto/signature"
+	"github.com/oasisprotocol/oasis-core/go/common/node"
 	"github.com/oasisprotocol/oasis-core/go/config"
+	registry "github.com/oasisprotocol/oasis-core/go/registry/api"
 	"github.com/oasisprotocol/oasis-core/go/runtime/bundle"
 	runtimeConfig "github.com/oasisprotocol/oasis-core/go/runtime/config"
 	"github.com/oasisprotocol/oasis-core/go/storage/database"
@@ -139,6 +141,19 @@ func (worker *Compute) AddArgs(args *argBuilder) error {
 		// XXX: could support configurable binary idx if ever needed.
 		worker.addHostedRuntime(v, worker.runtimeConfig[idx])
 	}
+
+	if len(worker.net.byzantine) > 0 {
+		// Don't verify fake SGX from byzantine nodes.
+		for _, v := range worker.net.Runtimes() {
+			if v.kind == registry.KindCompute && v.teeHardware == node.TEEHardwareIntelSGX {
+				args.debugAllowDebugEnclaves()
+				args.debugSkipQuoteVerify()
+				break
+			}
+		}
+	}
+
+	args.vec = append(args.vec, worker.extraArgs...)
 
 	return nil
 }

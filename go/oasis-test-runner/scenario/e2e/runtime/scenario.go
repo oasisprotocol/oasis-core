@@ -28,7 +28,6 @@ const (
 	cfgRuntimeLoader            = "runtime.loader"
 	cfgRuntimeProvisioner       = "runtime.provisioner"
 	cfgTEEHardware              = "tee_hardware"
-	cfgIasMock                  = "ias.mock"
 	cfgEpochInterval            = "epoch.interval"
 )
 
@@ -102,7 +101,6 @@ func NewScenario(name string, testClient *TestClient) *Scenario {
 	sc.Flags.String(cfgRuntimeLoader, "oasis-core-runtime-loader", "path to the runtime loader")
 	sc.Flags.String(cfgRuntimeProvisioner, "sandboxed", "the runtime provisioner: mock, unconfined, or sandboxed")
 	sc.Flags.String(cfgTEEHardware, "", "TEE hardware to use")
-	sc.Flags.Bool(cfgIasMock, true, "if mock IAS service should be used")
 	sc.Flags.Int64(cfgEpochInterval, 0, "epoch interval")
 
 	return sc
@@ -141,7 +139,6 @@ func (sc *Scenario) Fixture() (*oasis.NetworkFixture, error) {
 		mrSigner = &sgx.FortanixDummyMrSigner
 	}
 	runtimeLoader, _ := sc.Flags.GetString(cfgRuntimeLoader)
-	iasMock, _ := sc.Flags.GetBool(cfgIasMock)
 	runtimeProvisionerRaw, _ := sc.Flags.GetString(cfgRuntimeProvisioner)
 	var runtimeProvisioner runtimeConfig.RuntimeProvisioner
 	if err = runtimeProvisioner.UnmarshalText([]byte(runtimeProvisionerRaw)); err != nil {
@@ -158,9 +155,6 @@ func (sc *Scenario) Fixture() (*oasis.NetworkFixture, error) {
 			RuntimeSGXLoaderBinary:            runtimeLoader,
 			DefaultLogWatcherHandlerFactories: DefaultRuntimeLogWatcherHandlerFactories,
 			Consensus:                         f.Network.Consensus,
-			IAS: oasis.IASCfg{
-				Mock: iasMock,
-			},
 		},
 		Entities: []oasis.EntityCfg{
 			{IsDebugTestEntity: true},

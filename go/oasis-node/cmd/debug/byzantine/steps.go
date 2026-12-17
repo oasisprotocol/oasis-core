@@ -1,10 +1,9 @@
 package byzantine
 
 import (
+	"bytes"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/spf13/viper"
 
@@ -15,7 +14,7 @@ import (
 	"github.com/oasisprotocol/oasis-core/go/common/identity"
 	"github.com/oasisprotocol/oasis-core/go/common/node"
 	"github.com/oasisprotocol/oasis-core/go/common/sgx"
-	"github.com/oasisprotocol/oasis-core/go/common/sgx/ias"
+	"github.com/oasisprotocol/oasis-core/go/common/sgx/pcs"
 	sgxQuote "github.com/oasisprotocol/oasis-core/go/common/sgx/quote"
 )
 
@@ -54,60 +53,77 @@ func initFakeCapabilitiesSGX(nodeID signature.PublicKey) (signature.Signer, *nod
 		}
 	}
 
-	// Manage ISVEnclaveQuoteBody.
-	quote := ias.Quote{
-		Body: ias.Body{
-			Version: 1,
-		},
-		Report: ias.Report{
-			Attributes: sgx.Attributes{
-				Flags: sgx.AttributeDebug,
-			},
-			MRENCLAVE: enclaveIdentity.MrEnclave,
-			MRSIGNER:  enclaveIdentity.MrSigner,
-		},
-	}
-	copy(quote.Report.ReportData[:], rakHash[:])
+	// Prepare SGX report with enclave identity and rak hash contained in the report data.
+	var (
+		cpuSvn     = [16]byte{}
+		miscSelect = uint32(0)
+		attributes = sgx.Attributes{Flags: sgx.AttributeDebug}
+		mrEnclave  = enclaveIdentity.MrEnclave
+		mrSigner   = enclaveIdentity.MrSigner
+		isvProdID  = uint16(0)
+		isvSvn     = uint16(0)
+		reportData = [64]byte{}
+	)
+	copy(reportData[:], rakHash[:])
 
-	quoteBinary, err := quote.MarshalBinary()
+	sgxReport := pcs.NewSgxReport(cpuSvn, miscSelect, attributes, mrEnclave, mrSigner, isvProdID, isvSvn, reportData)
+	rawReport, err := sgxReport.MarshalBinary()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	// Manage AVRBundle's Body.
-	body, err := json.Marshal(&ias.AttestationVerificationReport{
-		Version:               4,
-		Timestamp:             time.Now().UTC().Format(ias.TimestampFormat),
-		ISVEnclaveQuoteStatus: ias.QuoteOK,
-		ISVEnclaveQuoteBody:   quoteBinary,
-	})
+	// Generate a quote.
+	rawQuote, err := pcs.NewMockQuote(rawReport)
 	if err != nil {
-		return nil, nil, fmt.Errorf("error marshaling AVR body into JSON: %w", err)
+		return nil, nil, err
+	}
+
+	var quote pcs.Quote
+	err = quote.UnmarshalBinary(rawQuote)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Verify fields.
+	if quote.Header().TeeType() != pcs.TeeTypeSGX {
+		return nil, nil, fmt.Errorf("invalid quote TEE type")
+	}
+	if !bytes.Equal(quote.Header().QEVendorID()[:], pcs.QEVendorID_Intel[:]) {
+		return nil, nil, fmt.Errorf("invalid quote QE vendor ID")
+	}
+	if quote.Header().AttestationKeyType() != pcs.AttestationKeyECDSA_P256 {
+		return nil, nil, fmt.Errorf("invalid quote attestation key type")
+	}
+	if quote.ReportBody().AsEnclaveIdentity() != enclaveIdentity {
+		return nil, nil, fmt.Errorf("invalid quote enclave identity")
+	}
+	if !bytes.Equal(quote.ReportBody().ReportData()[:], reportData[:]) {
+		return nil, nil, fmt.Errorf("invalid quote report data")
 	}
 
 	// Generate attestation signature.
-	h := node.HashAttestation(quote.Report.ReportData[:], nodeID, 1, nil)
+	h := node.HashAttestation(quote.ReportBody().ReportData()[:], nodeID, 1, nil)
 	attestationSig, err := signature.Sign(fr, node.AttestationSignatureContext, h)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	// Populate TEE attribute.
-	fc := node.Capabilities{}
-	fc.TEE = &node.CapabilityTEE{
-		Hardware: node.TEEHardwareIntelSGX,
-		Attestation: cbor.Marshal(node.SGXAttestation{
-			Versioned: cbor.NewVersioned(node.LatestSGXAttestationVersion),
-			Quote: sgxQuote.Quote{
-				IAS: &ias.AVRBundle{
-					Body: body,
-					// Everything we do is simulated, and we wouldn't be able to get a real signed AVR.
+	fc := node.Capabilities{
+		TEE: &node.CapabilityTEE{
+			Hardware: node.TEEHardwareIntelSGX,
+			Attestation: cbor.Marshal(node.SGXAttestation{
+				Versioned: cbor.NewVersioned(node.LatestSGXAttestationVersion),
+				Quote: sgxQuote.Quote{
+					PCS: &pcs.QuoteBundle{
+						Quote: rawQuote,
+					},
 				},
-			},
-			Height:    1,
-			Signature: attestationSig.Signature,
-		}),
-		RAK: fr.Public(),
+				Height:    1,
+				Signature: attestationSig.Signature,
+			}),
+			RAK: fr.Public(),
+		},
 	}
 
 	return fr, &fc, nil

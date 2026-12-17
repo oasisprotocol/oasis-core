@@ -216,6 +216,11 @@ func (q *Quote) Signature() QuoteSignature {
 	return q.signature
 }
 
+// ReportBody returns the quote report body.
+func (q *Quote) ReportBody() ReportBody {
+	return q.reportBody
+}
+
 // TeeType is the TEE type.
 type TeeType uint32
 
