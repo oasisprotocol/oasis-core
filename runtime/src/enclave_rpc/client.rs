@@ -342,10 +342,7 @@ impl RpcClient {
         let mut buffer2 = vec![];
 
         // Session Handshake1: prepare initialization request.
-        session
-            .process_data(&[], &mut buffer1)
-            .await
-            .expect("initiation must always succeed");
+        session.process_data(&[], &mut buffer1).await?;
 
         let request_id = self.next_request_id();
         let result: Result<_, RpcClientError> = async {
@@ -663,9 +660,17 @@ mod test {
             self.next_error.store(true, Ordering::SeqCst);
         }
 
-        fn take_peer_feedback_history(&self) -> Vec<(u64, types::PeerFeedback)> {
+        fn take_peer_feedback_history(
+            &self,
+            client: &RpcClient,
+        ) -> Vec<(u32, types::PeerFeedback)> {
             let mut pfh = self.peer_feedback_history.lock().unwrap();
-            pfh.drain(..).collect()
+            pfh.drain(..)
+                .map(|(id, feedback)| {
+                    assert_eq!(id >> 32, u64::from(client.client_id));
+                    (id as u32, feedback)
+                })
+                .collect()
         }
     }
 
@@ -764,6 +769,63 @@ mod test {
         }
     }
 
+    #[tokio::test]
+    async fn test_protocol_negotiation() {
+        use session::{
+            Protocol,
+            ProtocolPolicy::{Prefer, Require},
+        };
+
+        let xx = Protocol::Xx25519ChaChaPolySha256;
+        let xxhfs = Protocol::XxHfs25519MlKem1024ChaChaPolySha256;
+        for (initiator, responder, expected) in [
+            (Require(xx), Require(xx), Some(xx)),
+            (Require(xx), Prefer(xxhfs), Some(xx)),
+            (Prefer(xxhfs), Require(xx), Some(xx)),
+            (Prefer(xxhfs), Prefer(xxhfs), Some(xxhfs)),
+            (Prefer(xxhfs), Require(xxhfs), Some(xxhfs)),
+            (Require(xxhfs), Prefer(xxhfs), Some(xxhfs)),
+            (Require(xxhfs), Require(xxhfs), Some(xxhfs)),
+            (Require(xx), Require(xxhfs), None),
+            (Require(xxhfs), Require(xx), None),
+            (Prefer(xx), Prefer(xxhfs), Some(xx)),
+            (Prefer(xxhfs), Prefer(xx), Some(xxhfs)),
+        ] {
+            let transport = MockTransport::new();
+            transport
+                .demux
+                .set_session_builder(session::Builder::default().protocol_policy(responder));
+            let builder = session::Builder::default().protocol_policy(initiator);
+            let client = RpcClient::new(Box::new(transport.clone()), builder, 8, 2, 60);
+            let session = client.connect(vec![]).await;
+            if expected.is_none() {
+                assert!(session.is_err());
+                assert_eq!(
+                    transport.take_peer_feedback_history(&client),
+                    vec![(1, types::PeerFeedback::Failure)]
+                );
+                continue;
+            }
+            assert_eq!(session.unwrap().lock().await.protocol(), expected);
+
+            let result: u64 = client
+                .secure_call("test", 42, vec![])
+                .await
+                .into_result_with_feedback()
+                .await
+                .unwrap();
+            assert_eq!(result, 42);
+            assert_eq!(
+                transport.take_peer_feedback_history(&client),
+                vec![
+                    (1, types::PeerFeedback::Success),
+                    (2, types::PeerFeedback::Success),
+                    (3, types::PeerFeedback::Success),
+                ]
+            );
+        }
+    }
+
     #[test]
     fn test_rpc_client() {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -784,7 +846,7 @@ mod test {
             .unwrap();
         assert_eq!(result, 42, "secure call should work");
         assert_eq!(
-            transport.take_peer_feedback_history(),
+            transport.take_peer_feedback_history(&client),
             vec![
                 (1, types::PeerFeedback::Success), // Handshake.
                 (2, types::PeerFeedback::Success), // Handshake.
@@ -806,7 +868,7 @@ mod test {
             .unwrap();
         assert_eq!(result, 43, "secure call should work");
         assert_eq!(
-            transport.take_peer_feedback_history(),
+            transport.take_peer_feedback_history(&client),
             vec![
                 (4, types::PeerFeedback::Failure), // Failed call due to session reset.
                 (5, types::PeerFeedback::Success), // New handshake.
@@ -830,7 +892,7 @@ mod test {
             .unwrap();
         assert_eq!(result, 44, "secure call should work");
         assert_eq!(
-            transport.take_peer_feedback_history(),
+            transport.take_peer_feedback_history(&client),
             vec![
                 (8, types::PeerFeedback::Failure), // Handshake failed due to induced error.
                 // (9, types::PeerFeedback::Failure), // Session close failed due to decrypt error (handshake not completed). [skipped]
@@ -852,7 +914,7 @@ mod test {
             .unwrap();
         assert_eq!(result, 45, "insecure call should work");
         assert_eq!(
-            transport.take_peer_feedback_history(),
+            transport.take_peer_feedback_history(&client),
             vec![
                 (12, types::PeerFeedback::Success), // Handled call.
             ]
@@ -872,7 +934,7 @@ mod test {
             .unwrap();
         assert_eq!(result, 46, "insecure call should work");
         assert_eq!(
-            transport.take_peer_feedback_history(),
+            transport.take_peer_feedback_history(&client),
             vec![
                 (13, types::PeerFeedback::Failure), // Failed call due to induced error.
                 (14, types::PeerFeedback::Success), // Handled call.
