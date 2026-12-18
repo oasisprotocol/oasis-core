@@ -234,7 +234,7 @@ var Versions = ProtocolVersions{
 	RuntimeCommitteeProtocol,
 }
 
-var goModulesVersionRegex = regexp.MustCompile(`v0.(?P<year>[0-9]{2})(?P<minor>[0-9]{2}).(?P<micro>[0-9]+)`)
+var goModulesVersionRegex = regexp.MustCompile(`v0\.(?P<year>[0-9]{2})(?P<minor>[0-9]{2})\.(?P<micro>[0-9]+)`)
 
 // ConvertGoModulesVersion converts a Go modules compatible version to Oasis Core's canonical version.
 func ConvertGoModulesVersion(goModVersion string) string {
