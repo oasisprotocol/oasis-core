@@ -242,13 +242,13 @@ type RuntimeStakingParameters struct {
 	// Slashing are the per-runtime misbehavior slashing parameters.
 	Slashing map[staking.SlashReason]staking.Slash `json:"slashing,omitempty"`
 
-	// RewardSlashEquvocationRuntimePercent is the percentage of the reward obtained when slashing
-	// for equivocation that is transferred to the runtime's account.
-	RewardSlashEquvocationRuntimePercent uint8 `json:"reward_equivocation,omitempty"`
+	// DeprecatedRewardSlashEquivocationRuntimePercent is the percentage of the reward obtained
+	// when slashing for equivocation that is transferred to the runtime's account.
+	DeprecatedRewardSlashEquivocationRuntimePercent uint8 `json:"reward_equivocation,omitempty"`
 
-	// RewardSlashBadResultsRuntimePercent is the percentage of the reward obtained when slashing
-	// for incorrect results that is transferred to the runtime's account.
-	RewardSlashBadResultsRuntimePercent uint8 `json:"reward_bad_results,omitempty"`
+	// DeprecatedRewardSlashBadResultsRuntimePercent is the percentage of the reward obtained
+	// when slashing for incorrect results that is transferred to the runtime's account.
+	DeprecatedRewardSlashBadResultsRuntimePercent uint8 `json:"reward_bad_results,omitempty"`
 
 	// MinInMessageFee specifies the minimum fee that the incoming message must include for the
 	// message to be queued.
@@ -257,10 +257,10 @@ type RuntimeStakingParameters struct {
 
 // ValidateBasic performs basic descriptor validity checks.
 func (s *RuntimeStakingParameters) ValidateBasic(runtimeKind RuntimeKind) error {
-	if s.RewardSlashEquvocationRuntimePercent > 100 {
+	if s.DeprecatedRewardSlashEquivocationRuntimePercent > 100 {
 		return fmt.Errorf("runtime reward percentage from slashing for equivocation must be <= 100")
 	}
-	if s.RewardSlashBadResultsRuntimePercent > 100 {
+	if s.DeprecatedRewardSlashBadResultsRuntimePercent > 100 {
 		return fmt.Errorf("runtime reward percentage from slashing for bad results must be <= 100")
 	}
 	for kind, q := range s.Thresholds {
@@ -407,7 +407,8 @@ func (r *Runtime) ValidateBasic(strictVersion bool) error {
 	case true:
 		// Only the latest version is allowed.
 		if v != LatestRuntimeDescriptorVersion {
-			return fmt.Errorf("invalid runtime descriptor version (expected: %d got: %d)",
+			return fmt.Errorf(
+				"invalid runtime descriptor version (expected: %d got: %d)",
 				LatestRuntimeDescriptorVersion,
 				v,
 			)
@@ -415,7 +416,8 @@ func (r *Runtime) ValidateBasic(strictVersion bool) error {
 	case false:
 		// A range of versions is allowed.
 		if v < minRuntimeDescriptorVersion || v > maxRuntimeDescriptorVersion {
-			return fmt.Errorf("invalid runtime descriptor version (min: %d max: %d)",
+			return fmt.Errorf(
+				"invalid runtime descriptor version (min: %d max: %d)",
 				minRuntimeDescriptorVersion,
 				maxRuntimeDescriptorVersion,
 			)

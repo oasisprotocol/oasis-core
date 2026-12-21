@@ -95,7 +95,7 @@ func onEvidenceRuntimeEquivocation(
 	}
 
 	// Distribute slashed funds to runtime and caller.
-	runtimePercentage := uint64(runtime.Staking.RewardSlashEquvocationRuntimePercent)
+	runtimePercentage := uint64(runtime.Staking.DeprecatedRewardSlashEquivocationRuntimePercent)
 	return distributeSlashedFunds(ctx, totalSlashed, runtimePercentage, runtime.ID, []staking.Address{rewardAddr}, isFeatureVersion261)
 }
 
@@ -150,7 +150,7 @@ func onRuntimeIncorrectResults(
 	}
 
 	// Distribute slashed funds to runtime and backup workers' entities.
-	runtimePercentage := uint64(runtime.Staking.RewardSlashBadResultsRuntimePercent)
+	runtimePercentage := uint64(runtime.Staking.DeprecatedRewardSlashBadResultsRuntimePercent)
 	return distributeSlashedFunds(ctx, &totalSlashed, runtimePercentage, runtime.ID, rewardEntities, isFeatureVersion261)
 }
 

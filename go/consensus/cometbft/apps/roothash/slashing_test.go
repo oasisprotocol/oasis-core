@@ -34,7 +34,7 @@ func TestOnEvidenceRuntimeEquivocation(t *testing.T) {
 
 		runtime := &registry.Runtime{
 			Staking: registry.RuntimeStakingParameters{
-				RewardSlashEquvocationRuntimePercent: 50,
+				DeprecatedRewardSlashEquivocationRuntimePercent: 50,
 			},
 		}
 		testNodeSigner := memorySigner.NewTestSigner("runtime test signer")
@@ -129,7 +129,7 @@ func TestOnEvidenceRuntimeEquivocation(t *testing.T) {
 
 			// Expected reward: (slashAmount / runtimeRewardPercentage).
 			expectedReward := amount.Clone()
-			runtimePercentage := quantity.NewFromUint64(uint64(runtime.Staking.RewardSlashEquvocationRuntimePercent))
+			runtimePercentage := quantity.NewFromUint64(uint64(runtime.Staking.DeprecatedRewardSlashEquivocationRuntimePercent))
 			require.NoError(expectedReward.Mul(runtimePercentage))
 			require.NoError(expectedReward.Quo(quantity.NewFromUint64(100)))
 			require.EqualValues(expectedReward, &rtAcc.General.Balance, "runtime account should get part of the slashed amount")
@@ -215,7 +215,7 @@ func TestOnRuntimeIncorrectResults(t *testing.T) {
 
 		runtime := &registry.Runtime{
 			Staking: registry.RuntimeStakingParameters{
-				RewardSlashBadResultsRuntimePercent: 50,
+				DeprecatedRewardSlashBadResultsRuntimePercent: 50,
 			},
 		}
 		missingNodeSigner := memorySigner.NewTestSigner("TestOnRuntimeIncorrectResults missing node signer")
@@ -321,7 +321,7 @@ func TestOnRuntimeIncorrectResults(t *testing.T) {
 			isFeatureVersion261,
 		)
 		require.NoError(err, "should not fail")
-		runtimePercentage := quantity.NewFromUint64(uint64(runtime.Staking.RewardSlashBadResultsRuntimePercent))
+		runtimePercentage := quantity.NewFromUint64(uint64(runtime.Staking.DeprecatedRewardSlashBadResultsRuntimePercent))
 		// Ensure entities were slash, and rewards were distributed.
 		for i, nod := range testNodes {
 			acc, err := stakeState.Account(ctx, staking.NewAddress(nod.EntityID))
