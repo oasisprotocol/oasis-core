@@ -55,7 +55,8 @@ func onEvidenceRuntimeEquivocation(
 	if err != nil {
 		// Node might not exist anymore (old evidence). Or the submitted evidence
 		// could be for a non-existing node (submitting "fake" but valid evidence).
-		ctx.Logger().Error("failed to get runtime node by signature public key",
+		ctx.Logger().Error(
+			"failed to get runtime node by signature public key",
 			"public_key", pk,
 			"err", err,
 		)
@@ -70,7 +71,8 @@ func onEvidenceRuntimeEquivocation(
 	}
 	// Since evidence can be submitted for past rounds, the node can be out of stake.
 	if totalSlashed.IsZero() {
-		ctx.Logger().Debug("nothing to slash from entity for runtime equivocation",
+		ctx.Logger().Debug(
+			"nothing to slash from entity for runtime equivocation",
 			"penalty", penaltyAmount,
 			"addr", entityAddr,
 		)
@@ -121,7 +123,8 @@ func onRuntimeIncorrectResults(
 		if err = totalSlashed.Add(slashed); err != nil {
 			return fmt.Errorf("cometbft/roothash: totalSlashed.Add(slashed): %w", err)
 		}
-		ctx.Logger().Debug("runtime node entity slashed for incorrect results",
+		ctx.Logger().Debug(
+			"runtime node entity slashed for incorrect results",
 			"slashed", slashed,
 			"total_slashed", totalSlashed,
 			"addr", entityAddr,
@@ -170,7 +173,8 @@ func distributeSlashedFunds(
 	if _, err := stakeState.TransferFromCommon(ctx, runtimeAddr, runtimeAccReward, false); err != nil {
 		return fmt.Errorf("cometbft/roothash: failed transferring reward to %s: %w", runtimeAddr, err)
 	}
-	ctx.Logger().Debug("runtime account awarded slashed funds",
+	ctx.Logger().Debug(
+		"runtime account awarded slashed funds",
 		"reward", runtimeAccReward,
 		"total_slashed", totalSlashed,
 		"runtime_addr", runtimeAddr,
@@ -195,7 +199,8 @@ func distributeSlashedFunds(
 		if _, err := stakeState.TransferFromCommon(ctx, addr, otherReward, true); err != nil {
 			return fmt.Errorf("cometbft/roothash: failed transferring reward to %s: %w", addr, err)
 		}
-		ctx.Logger().Debug("account awarded slashed funds",
+		ctx.Logger().Debug(
+			"account awarded slashed funds",
 			"reward", otherReward,
 			"total_slashed", totalSlashed,
 			"address", addr,
