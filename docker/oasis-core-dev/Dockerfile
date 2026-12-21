@@ -13,6 +13,8 @@ ARG GOIMPORTS_VERSION=v0.36.0
 ARG RUST_NIGHTLY_VERSION=2026-08-16
 ARG JEMALLOC_VERSION=5.2.1
 ARG JEMALLOC_CHECKSUM=34330e5ce276099e2e8950d9335db5a875689a4c6a56751ef3b1d8c537f887f6
+ARG GITLINT_VERSION=0.19.1
+ARG RUMDL_VERSION=0.4.3
 
 # Legacy package versions (upgrade tests).
 ARG LEGACY_GO_VERSION=1.20.2
@@ -24,7 +26,7 @@ RUN apt-get update -qq && apt-get upgrade -qq && apt-get install -qq \
     curl wget unzip \
     pkg-config software-properties-common \
     python3 python3-pyelftools \
-    # for gitlint
+    # for gitlint and rumdl
     python3-venv python3-pip \
     # for rust openssl
     libssl-dev libcurl4-openssl-dev \
@@ -39,8 +41,9 @@ RUN apt-get update -qq && apt-get upgrade -qq && apt-get install -qq \
 RUN python3 -m venv /venv
 ENV PATH="/venv/bin:$PATH"
 
-# Install gitlint inside the virtual environment for linting Git commits.
-RUN pip install gitlint
+# Install gitlint and rumdl inside the virtual environment for linting Git
+# commits and Markdown files.
+RUN pip install gitlint==${GITLINT_VERSION} rumdl==${RUMDL_VERSION}
 
 ENV HOME="/root"
 ENV GOPATH="/go"

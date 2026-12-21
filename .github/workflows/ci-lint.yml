@@ -42,10 +42,6 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.x"
-      - name: Set up Node.js 26
-        uses: actions/setup-node@v7
-        with:
-          node-version: "26.x"
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
@@ -56,14 +52,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install make libseccomp-dev protobuf-compiler
+        # Pin linters so that a new release cannot change lint results.
+        # Keep their versions in sync with docker/oasis-core-dev/Dockerfile and
+        # docs/development-setup/prerequisites.md.
       - name: Install gitlint
         run: |
-          python -m pip install gitlint
+          python -m pip install gitlint==0.19.1
+      - name: Install rumdl
+        run: |
+          python -m pip install rumdl==0.4.3
         # Needed for Towncrier fork to work with 3.12 and above.
         # As of version 82.0.0, pkg_resources is no longer available.
       - name: Install setuptools
         run: |
-          python -m pip install "setuptools<=81.0.0"
+          python -m pip install setuptools==81.0.0
       - name: Install towncrier
         run: |
           python -m pip install https://github.com/oasisprotocol/towncrier/archive/oasis-master.tar.gz
