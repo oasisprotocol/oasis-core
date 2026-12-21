@@ -43,6 +43,7 @@ func onEvidenceRuntimeEquivocation(
 	pk signature.PublicKey,
 	runtime *registry.Runtime,
 	penaltyAmount *quantity.Quantity,
+	isFeatureVersion261 bool,
 ) error {
 	if penaltyAmount.IsZero() {
 		return nil
@@ -95,7 +96,7 @@ func onEvidenceRuntimeEquivocation(
 
 	// Distribute slashed funds to runtime and caller.
 	runtimePercentage := uint64(runtime.Staking.RewardSlashEquvocationRuntimePercent)
-	return distributeSlashedFunds(ctx, totalSlashed, runtimePercentage, runtime.ID, []staking.Address{rewardAddr})
+	return distributeSlashedFunds(ctx, totalSlashed, runtimePercentage, runtime.ID, []staking.Address{rewardAddr}, isFeatureVersion261)
 }
 
 func onRuntimeIncorrectResults(
@@ -104,6 +105,7 @@ func onRuntimeIncorrectResults(
 	discrepancyResolvers []signature.PublicKey,
 	runtime *registry.Runtime,
 	penaltyAmount *quantity.Quantity,
+	isFeatureVersion261 bool,
 ) error {
 	if penaltyAmount.IsZero() {
 		return nil
@@ -149,7 +151,7 @@ func onRuntimeIncorrectResults(
 
 	// Distribute slashed funds to runtime and backup workers' entities.
 	runtimePercentage := uint64(runtime.Staking.RewardSlashBadResultsRuntimePercent)
-	return distributeSlashedFunds(ctx, &totalSlashed, runtimePercentage, runtime.ID, rewardEntities)
+	return distributeSlashedFunds(ctx, &totalSlashed, runtimePercentage, runtime.ID, rewardEntities, isFeatureVersion261)
 }
 
 func distributeSlashedFunds(
@@ -158,7 +160,13 @@ func distributeSlashedFunds(
 	runtimePercentage uint64,
 	runtimeID common.Namespace,
 	otherAddresses []staking.Address,
+	isFeatureVersion261 bool,
 ) error {
+	// Keep slash funds in the common pool.
+	if isFeatureVersion261 {
+		return nil
+	}
+
 	stakeState := stakingState.NewMutableState(ctx.State())
 
 	// Runtime account reward.

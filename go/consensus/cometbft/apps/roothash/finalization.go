@@ -287,6 +287,7 @@ func (app *Application) tryFinalizeRoundInsideTx( //nolint: gocyclo
 			goodComputeEntities,
 			rtState.Runtime,
 			&penalty.Amount,
+			isFeatureVersion261,
 		); err != nil {
 			return fmt.Errorf("failed to slash for incorrect results: %w", err)
 		}
