@@ -160,6 +160,19 @@ Core:
   | sh -s -- -b "$(${OASIS_GO:-go} env GOPATH)/bin" v2.13.1
   ```
 
+- (**OPTIONAL**) [gitlint] and [rumdl].
+
+  Required if you plan to contribute any changes in order for automated
+  linting of Git commits, Markdown files and Change Log fragments
+  (`make lint`) to work.
+
+  Install them with [uv]:
+
+  ```
+  uv tool install 'gitlint-core[trusted-deps]==0.19.1'
+  uv tool install rumdl==0.4.3
+  ```
+
 - (**OPTIONAL**) [protoc-gen-go].
 
   Download and install it with:
@@ -244,6 +257,9 @@ where the code has been checked out.
 [gofumpt]: https://github.com/mvdan/gofumpt
 [goimports]: https://pkg.go.dev/golang.org/x/tools/cmd/goimports
 [golangci-lint]: https://golangci-lint.run/
+[gitlint]: https://jorisroovers.com/gitlint/
+[rumdl]: https://rumdl.dev/
+[uv]: https://docs.astral.sh/uv/
 [protoc-gen-go]: https://github.com/golang/protobuf
 [jemalloc]: https://github.com/jemalloc/jemalloc
 [BadgerDB]: https://github.com/dgraph-io/badger/
