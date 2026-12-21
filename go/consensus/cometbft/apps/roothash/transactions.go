@@ -363,6 +363,7 @@ func (app *Application) submitEvidence(
 		pk,
 		rtState.Runtime,
 		&slash,
+		isFeatureVersion261,
 	); err != nil {
 		return fmt.Errorf("error slashing runtime node: %w", err)
 	}

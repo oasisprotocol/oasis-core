@@ -43,6 +43,7 @@ func onEvidenceRuntimeEquivocation(
 	pk signature.PublicKey,
 	runtime *registry.Runtime,
 	penaltyAmount *quantity.Quantity,
+	isFeatureVersion261 bool,
 ) error {
 	if penaltyAmount.IsZero() {
 		return nil
@@ -55,7 +56,8 @@ func onEvidenceRuntimeEquivocation(
 	if err != nil {
 		// Node might not exist anymore (old evidence). Or the submitted evidence
 		// could be for a non-existing node (submitting "fake" but valid evidence).
-		ctx.Logger().Error("failed to get runtime node by signature public key",
+		ctx.Logger().Error(
+			"failed to get runtime node by signature public key",
 			"public_key", pk,
 			"err", err,
 		)
@@ -70,7 +72,8 @@ func onEvidenceRuntimeEquivocation(
 	}
 	// Since evidence can be submitted for past rounds, the node can be out of stake.
 	if totalSlashed.IsZero() {
-		ctx.Logger().Debug("nothing to slash from entity for runtime equivocation",
+		ctx.Logger().Debug(
+			"nothing to slash from entity for runtime equivocation",
 			"penalty", penaltyAmount,
 			"addr", entityAddr,
 		)
@@ -92,8 +95,8 @@ func onEvidenceRuntimeEquivocation(
 	}
 
 	// Distribute slashed funds to runtime and caller.
-	runtimePercentage := uint64(runtime.Staking.RewardSlashEquvocationRuntimePercent)
-	return distributeSlashedFunds(ctx, totalSlashed, runtimePercentage, runtime.ID, []staking.Address{rewardAddr})
+	runtimePercentage := uint64(runtime.Staking.DeprecatedRewardSlashEquivocationRuntimePercent)
+	return distributeSlashedFunds(ctx, totalSlashed, runtimePercentage, runtime.ID, []staking.Address{rewardAddr}, isFeatureVersion261)
 }
 
 func onRuntimeIncorrectResults(
@@ -102,6 +105,7 @@ func onRuntimeIncorrectResults(
 	discrepancyResolvers []signature.PublicKey,
 	runtime *registry.Runtime,
 	penaltyAmount *quantity.Quantity,
+	isFeatureVersion261 bool,
 ) error {
 	if penaltyAmount.IsZero() {
 		return nil
@@ -121,7 +125,8 @@ func onRuntimeIncorrectResults(
 		if err = totalSlashed.Add(slashed); err != nil {
 			return fmt.Errorf("cometbft/roothash: totalSlashed.Add(slashed): %w", err)
 		}
-		ctx.Logger().Debug("runtime node entity slashed for incorrect results",
+		ctx.Logger().Debug(
+			"runtime node entity slashed for incorrect results",
 			"slashed", slashed,
 			"total_slashed", totalSlashed,
 			"addr", entityAddr,
@@ -145,8 +150,8 @@ func onRuntimeIncorrectResults(
 	}
 
 	// Distribute slashed funds to runtime and backup workers' entities.
-	runtimePercentage := uint64(runtime.Staking.RewardSlashBadResultsRuntimePercent)
-	return distributeSlashedFunds(ctx, &totalSlashed, runtimePercentage, runtime.ID, rewardEntities)
+	runtimePercentage := uint64(runtime.Staking.DeprecatedRewardSlashBadResultsRuntimePercent)
+	return distributeSlashedFunds(ctx, &totalSlashed, runtimePercentage, runtime.ID, rewardEntities, isFeatureVersion261)
 }
 
 func distributeSlashedFunds(
@@ -155,7 +160,13 @@ func distributeSlashedFunds(
 	runtimePercentage uint64,
 	runtimeID common.Namespace,
 	otherAddresses []staking.Address,
+	isFeatureVersion261 bool,
 ) error {
+	// Keep slash funds in the common pool.
+	if isFeatureVersion261 {
+		return nil
+	}
+
 	stakeState := stakingState.NewMutableState(ctx.State())
 
 	// Runtime account reward.
@@ -170,7 +181,8 @@ func distributeSlashedFunds(
 	if _, err := stakeState.TransferFromCommon(ctx, runtimeAddr, runtimeAccReward, false); err != nil {
 		return fmt.Errorf("cometbft/roothash: failed transferring reward to %s: %w", runtimeAddr, err)
 	}
-	ctx.Logger().Debug("runtime account awarded slashed funds",
+	ctx.Logger().Debug(
+		"runtime account awarded slashed funds",
 		"reward", runtimeAccReward,
 		"total_slashed", totalSlashed,
 		"runtime_addr", runtimeAddr,
@@ -195,7 +207,8 @@ func distributeSlashedFunds(
 		if _, err := stakeState.TransferFromCommon(ctx, addr, otherReward, true); err != nil {
 			return fmt.Errorf("cometbft/roothash: failed transferring reward to %s: %w", addr, err)
 		}
-		ctx.Logger().Debug("account awarded slashed funds",
+		ctx.Logger().Debug(
+			"account awarded slashed funds",
 			"reward", otherReward,
 			"total_slashed", totalSlashed,
 			"address", addr,
