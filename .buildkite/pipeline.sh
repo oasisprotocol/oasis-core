@@ -32,7 +32,7 @@ pr_and_no_code_related_changes() {
       ':(exclude).changelog/' \
       ':(exclude).github/' \
       ':(exclude).gitlint' \
-      ':(exclude).markdownlint.yml' \
+      ':(exclude).rumdl.toml' \
       ':(exclude).punch_config.py' \
       ':(exclude).punch_version.py' \
       ':(exclude)docs/' \

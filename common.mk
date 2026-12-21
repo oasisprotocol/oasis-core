@@ -44,9 +44,6 @@ define CONFIRM_ACTION =
 	fi
 endef
 
-# Version of the markdownlint-cli package to use.
-MARKDOWNLINT_CLI_VERSION := 0.26.0
-
 # Name of git remote pointing to the canonical upstream git repository, i.e.
 # git@github.com:oasisprotocol/<repo-name>.git.
 GIT_ORIGIN_REMOTE ?= origin
@@ -191,13 +188,13 @@ CHANGELOG_FRAGMENTS_NON_TRIVIAL := $(filter-out $(wildcard .changelog/*trivial*.
 # List of breaking Change Log fragments.
 CHANGELOG_FRAGMENTS_BREAKING := $(wildcard .changelog/*breaking*.md)
 
-# Helper that checks Change Log fragments with markdownlint-cli and gitlint.
+# Helper that checks Change Log fragments with rumdl and gitlint.
 # NOTE: Non-zero exit status is recorded but only set at the end so that all
-# markdownlint or gitlint errors can be seen at once.
+# rumdl or gitlint errors can be seen at once.
 define CHECK_CHANGELOG_FRAGMENTS =
 	exit_status=0; \
-	$(ECHO) "$(CYAN)*** Running markdownlint-cli for Change Log fragments... $(OFF)"; \
-	npx markdownlint-cli@$(MARKDOWNLINT_CLI_VERSION) --config .changelog/.markdownlint.yml .changelog/ || exit_status=$$?; \
+	$(ECHO) "$(CYAN)*** Running rumdl for Change Log fragments... $(OFF)"; \
+	rumdl check --no-cache .changelog/ || exit_status=$$?; \
 	$(ECHO) "$(CYAN)*** Running gitlint for Change Log fragments: $(OFF)"; \
 	for fragment in $(CHANGELOG_FRAGMENTS_NON_TRIVIAL); do \
 		$(ECHO) "- $$fragment"; \
@@ -231,7 +228,7 @@ define ENSURE_NO_CHANGELOG_FRAGMENTS =
 		$(ECHO) "$(RED)Error: Could not obtain Change Log fragments for $(GIT_ORIGIN_REMOTE)/$(RELEASE_BRANCH) branch.$(OFF)"; \
 		exit 1; \
 	fi; \
-	if CHANGELOG_FRAGMENTS=`echo "$$CHANGELOG_FILES" | grep --invert-match --extended-regexp '(README.md|template.md.j2|.markdownlint.yml)'`; then \
+	if CHANGELOG_FRAGMENTS=`echo "$$CHANGELOG_FILES" | grep --invert-match --extended-regexp '(README.md|template.md.j2|.rumdl.toml)'`; then \
 		$(ECHO) "$(RED)Error: Found the following Change Log fragments on $(GIT_ORIGIN_REMOTE)/$(RELEASE_BRANCH) branch:"; \
 		$(ECHO) "$${CHANGELOG_FRAGMENTS}$(OFF)"; \
 		exit 1; \

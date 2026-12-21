@@ -1,0 +1,35 @@
+# rumdl configuration.
+
+# For more information, see:
+# https://rumdl.dev/global-settings/.
+
+[global]
+disable = [
+  # Do not always require language specifiers with fenced code blocks since
+  # they are not part of the Markdown spec.
+  "MD040", # fenced-code-language
+  # No real reason why we shouldn't have spaces in code.
+  "MD038", # no-space-in-code
+  # Disabled until the issues they report are fixed.
+  "MD049", # emphasis-style
+  "MD051", # link-fragments
+  "MD053", # link-image-reference-definitions
+  # Rules specific to rumdl.
+  "MD057", # Links to non-existent files.
+  "MD062", # Whitespace in link destinations.
+  "MD064", # Multiple consecutive spaces.
+  "MD071", # Blank line after front matter.
+  "MD076", # List item spacing.
+  "MD077", # List continuation indentation.
+]
+
+[MD013]
+line-length = 80
+# Line length checking is not strict by default.
+strict = true
+# Allow longer lines for code blocks.
+code-block-line-length = 100
+
+[per-file-ignores]
+# Disabled until the bare e-mail address is fixed.
+"CONTRIBUTING.md" = ["MD034"]
