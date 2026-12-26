@@ -151,20 +151,20 @@ func (sc *Scenario) DumpRestoreNetwork(
 		if err := sc.dumpDatabase(childEnv, fixture, dumpPath); err != nil {
 			return fmt.Errorf("scenario/e2e/dump_restore: failed to dump database: %w", err)
 		}
-	}
 
-	if len(sc.Net.ComputeWorkers()) > 0 {
-		// Dump storage.
-		args = []string{
-			"debug", "storage", "export",
-			"--" + flags.CfgGenesisFile, dumpPath,
-			"--config", sc.Net.ComputeWorkers()[0].ConfigFile(),
-			"--storage.export.dir", filepath.Join(childEnv.Dir(), "storage_dumps"),
-			"--debug.dont_blame_oasis",
-			"--debug.allow_test_keys",
-		}
-		if err := cli.RunSubCommand(childEnv, sc.Logger, "storage-dump", sc.Net.Config().NodeBinary, args); err != nil {
-			return fmt.Errorf("scenario/e2e/dump_restore: failed to dump storage: %w", err)
+		if len(sc.Net.ComputeWorkers()) > 0 {
+			// Dump storage.
+			args = []string{
+				"debug", "storage", "export",
+				"--" + flags.CfgGenesisFile, dumpPath,
+				"--config", sc.Net.ComputeWorkers()[0].ConfigFile(),
+				"--storage.export.dir", filepath.Join(childEnv.Dir(), "storage_dumps"),
+				"--debug.dont_blame_oasis",
+				"--debug.allow_test_keys",
+			}
+			if err := cli.RunSubCommand(childEnv, sc.Logger, "storage-dump", sc.Net.Config().NodeBinary, args); err != nil {
+				return fmt.Errorf("scenario/e2e/dump_restore: failed to dump storage: %w", err)
+			}
 		}
 	}
 

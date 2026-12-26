@@ -150,6 +150,12 @@ func exportIterator(fn string, root *storageAPI.Root, it mkvs.Iterator) error {
 			return err
 		}
 	}
+	if err = it.Err(); err != nil {
+		logger.Error("failed to iterate over the tree",
+			"err", err,
+		)
+		return err
+	}
 
 	return nil
 }

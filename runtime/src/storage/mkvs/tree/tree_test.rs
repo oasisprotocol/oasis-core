@@ -564,9 +564,141 @@ fn test_syncer_remove() {
         .as_any()
         .downcast_ref::<StatsCollector>()
         .expect("stats");
-    assert_eq!(850, stats.sync_get_count, "sync_get count");
+    assert_eq!(811, stats.sync_get_count, "sync_get count");
     assert_eq!(0, stats.sync_get_prefixes_count, "sync_get_prefixes count");
     assert_eq!(0, stats.sync_iterate_count, "sync_iterate count");
+}
+
+#[test]
+fn test_syncer_remove_sparse() {
+    let server = ProtocolServer::new(None);
+
+    let mut tree = OverlayTree::new(
+        Tree::builder()
+            .with_capacity(0, 0)
+            .with_root_type(RootType::State)
+            .build(Box::new(NoopReadSyncer)),
+    );
+    let (keys, values) = generate_key_value_pairs();
+    for i in 0..keys.len() {
+        tree.insert(keys[i].as_slice(), values[i].as_slice())
+            .expect("insert");
+    }
+    let (write_log, hash) = tree.commit_both(Default::default(), 0).expect("commit");
+    server.apply(&write_log, hash, Default::default(), 0);
+
+    // Remove every 20th key from a remote tree, comparing against a local reference tree.
+    let stats = StatsCollector::new(server.read_sync());
+    let mut remote_tree = Tree::builder()
+        .with_capacity(0, 0)
+        .with_root(Root {
+            root_type: RootType::State,
+            hash,
+            ..Default::default()
+        })
+        .build(Box::new(stats));
+    let mut reference = Tree::builder()
+        .with_capacity(0, 0)
+        .with_root_type(RootType::State)
+        .build(Box::new(NoopReadSyncer));
+
+    let mut removed = 0;
+    for i in 0..keys.len() {
+        if i % 20 == 0 {
+            remote_tree.remove(keys[i].as_slice()).expect("remove");
+            removed += 1;
+        } else {
+            reference
+                .insert(keys[i].as_slice(), values[i].as_slice())
+                .expect("insert");
+        }
+    }
+
+    // Removals should only fetch the path to the removed key, not the siblings along the path.
+    {
+        let cache = remote_tree.cache.borrow();
+        let stats = cache
+            .get_read_syncer()
+            .as_any()
+            .downcast_ref::<StatsCollector>()
+            .expect("stats");
+        assert_eq!(removed, stats.sync_get_count, "sync_get count");
+    }
+
+    let root = Tree::commit(&mut remote_tree, Default::default(), 0).expect("commit");
+    let expected_root = Tree::commit(&mut reference, Default::default(), 0).expect("commit");
+    assert_eq!(expected_root, root, "root hash");
+}
+
+#[test]
+fn test_syncer_missing_key_merged_label() {
+    let server = ProtocolServer::new(None);
+
+    let mut tree = OverlayTree::new(
+        Tree::builder()
+            .with_capacity(0, 0)
+            .with_root_type(RootType::State)
+            .build(Box::new(NoopReadSyncer)),
+    );
+    for key in [&b"a"[..], b"b1", b"b2"] {
+        tree.insert(key, b"value").expect("insert");
+    }
+    let (write_log, hash) = tree.commit_both(Default::default(), 0).expect("commit");
+    server.apply(&write_log, hash, Default::default(), 0);
+
+    let mut reference = Tree::builder()
+        .with_capacity(0, 0)
+        .with_root_type(RootType::State)
+        .build(Box::new(NoopReadSyncer));
+    for key in [&b"b1"[..], b"b2"] {
+        reference.insert(key, b"value").expect("insert");
+    }
+    let expected_root = Tree::commit(&mut reference, Default::default(), 0).expect("commit");
+
+    for remove in [false, true] {
+        let stats = StatsCollector::new(server.read_sync());
+        let mut remote_tree = Tree::builder()
+            .with_capacity(0, 0)
+            .with_root(Root {
+                root_type: RootType::State,
+                hash,
+                ..Default::default()
+            })
+            .build(Box::new(stats));
+        let sync_get_count = |tree: &Tree| {
+            let cache = tree.cache.borrow();
+            let stats = cache
+                .get_read_syncer()
+                .as_any()
+                .downcast_ref::<StatsCollector>()
+                .expect("stats");
+            stats.sync_get_count
+        };
+
+        // Removing "a" collapses the root into the internal node above "b1" and "b2", which merges
+        // their labels.
+        remote_tree.remove(b"a").expect("remove");
+        let count = sync_get_count(&remote_tree);
+
+        // The missing key diverges from the merged label, but its bits select "b1" below it.
+        // Following the key from the root of the synced tree leads to "a" instead, so the remote
+        // syncer cannot provide "b1".
+        let value = if remove {
+            remote_tree.remove(b"a1").expect("remove")
+        } else {
+            remote_tree.get(b"a1").expect("get")
+        };
+        assert_eq!(None, value, "value (remove: {})", remove);
+        assert_eq!(
+            count,
+            sync_get_count(&remote_tree),
+            "sync_get count (remove: {})",
+            remove
+        );
+
+        let root = Tree::commit(&mut remote_tree, Default::default(), 0).expect("commit");
+        assert_eq!(expected_root, root, "root hash (remove: {})", remove);
+    }
 }
 
 #[test]
@@ -1113,6 +1245,38 @@ fn test_remove_failure_after_modification() {
         it.error().as_ref().is_some_and(is_inconsistent),
         "iterator error"
     );
+}
+
+#[test]
+fn test_collapse_dirty_child_not_evicted() {
+    let server = ProtocolServer::new(None);
+    let mut tree = PrefixLeafTestTree::new(&server, 0);
+    let mut keys = vec!["a".to_string(), "b1".to_string(), "b2".to_string()];
+    keys.extend((0..64).map(|i| format!("z{:02}", i)));
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    tree.insert(&keys);
+    tree.commit();
+
+    // Use a tree with a small internal node cache.
+    let mut tree = PrefixLeafTestTree {
+        tree: Tree::builder()
+            .with_capacity(16, 0)
+            .with_root(Root {
+                root_type: RootType::State,
+                hash: tree.root,
+                ..Default::default()
+            })
+            .build(server.read_sync()),
+        ..tree
+    };
+
+    // Removing "a" collapses its parent so that the internal node above "b1" and "b2" becomes dirty.
+    // Cache pressure must not evict it.
+    tree.get(&["a", "b1"]);
+    tree.remove("a");
+    tree.get(&keys[3..]);
+    tree.get(&["b1", "b2"]);
+    tree.commit();
 }
 
 #[test]
