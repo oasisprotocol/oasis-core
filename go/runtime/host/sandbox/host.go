@@ -204,6 +204,9 @@ func (h *sandboxHost) Abort(ctx context.Context, force bool) error {
 // Implements host.Runtime.
 func (h *sandboxHost) Stop() {
 	h.startOne.TryStop()
+
+	// Make sure we always emit a stopped event as the caller may be waiting for it.
+	h.notifier.Broadcast(&host.Event{Stopped: &host.StoppedEvent{}})
 }
 
 // Implements host.EmitEvent.
@@ -444,9 +447,6 @@ func (h *sandboxHost) manager(ctx context.Context) {
 			h.capabilityTEE = nil
 			h.Unlock()
 		}
-
-		// Notify subscribers that the runtime has stopped.
-		h.notifier.Broadcast(&host.Event{Stopped: &host.StoppedEvent{}})
 
 		h.cfg.Cleanup(h.rtCfg)
 	}()
