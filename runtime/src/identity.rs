@@ -138,6 +138,18 @@ impl Identity {
         }
     }
 
+    /// Install a placeholder quote for tests of protocols that sign with the RAK. The quote
+    /// itself is not valid and cannot pass remote attestation verification.
+    #[cfg(test)]
+    pub(crate) fn new_with_test_quote() -> Self {
+        let mut identity = Self::new();
+        let inner = identity.inner.get_mut().unwrap();
+        inner.quote = Some(Arc::new(Quote::Ias(Default::default())));
+        inner.quote_timestamp = Some(insecure_posix_time());
+        inner.quote_policy = Some(Arc::default());
+        identity
+    }
+
     /// Generate report body = H(RAK_HASH_CONTEXT || RAK_pub).
     fn report_body_for_rak(rak: &signature::PublicKey) -> Hash {
         let mut message = [0; 64];

@@ -12,7 +12,7 @@ use rand::{rand_core::UnwrapErr, rngs::SysRng, RngExt};
 use tokio::sync::OwnedMutexGuard;
 
 use super::{
-    session::{Builder, Session, SessionInfo},
+    session::{Builder, Protocol, Session, SessionInfo},
     types::{Message, SessionID},
 };
 use crate::common::{
@@ -59,6 +59,11 @@ impl<PeerID> MultiplexedSession<PeerID> {
     /// Return the session ID.
     pub fn get_session_id(&self) -> &SessionID {
         &self.session_id
+    }
+
+    /// Negotiated protocol, available once the session is connected.
+    pub fn protocol(&self) -> Option<Protocol> {
+        self.inner.protocol()
     }
 
     /// Session information.
@@ -176,8 +181,11 @@ where
         }
     }
 
-    /// Set the session builder to use.
+    /// Set the session builder to use. Do not reuse sessions negotiated under a different policy.
     pub fn set_builder(&mut self, builder: Builder) {
+        if self.builder.get_protocol_policy() != builder.get_protocol_policy() {
+            self.drain();
+        }
         self.builder = builder;
     }
 
@@ -559,6 +567,24 @@ mod test {
         let session_ids: Vec<SessionID> = (1..8).map(|_| SessionID::random()).collect();
 
         (peer_ids, session_ids)
+    }
+
+    #[test]
+    fn test_change_protocol_policy() {
+        use crate::enclave_rpc::session::{Protocol, ProtocolPolicy};
+
+        let builder = Builder::default();
+        let mut sessions = Sessions::new(builder.clone(), 4, 2, 60);
+        let session = sessions
+            .create_responder(vec![1], SessionID::random())
+            .unwrap();
+        sessions.add(session, 0).unwrap();
+        sessions.set_builder(builder.clone());
+        assert_eq!(sessions.session_count(), 1);
+        sessions.set_builder(builder.protocol_policy(ProtocolPolicy::Require(
+            Protocol::XxHfs25519MlKem1024ChaChaPolySha256,
+        )));
+        assert_eq!(sessions.session_count(), 0);
     }
 
     #[test]

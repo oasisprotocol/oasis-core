@@ -208,6 +208,34 @@ the execution results must be signed by the Runtime Attestation Key (see above).
 
 #### EnclaveRPC
 
+For secure EnclaveRPC calls the host forwards Noise session frames. The
+runtimes negotiate the protocol inside the first frame's payload, without
+changing the frame format or adding a round trip.
+
+Each protocol has a stable one-byte identifier:
+
+- `0x00`: `Noise_XX_25519_ChaChaPoly_SHA256` (base protocol, implicit).
+- `0x01`: `Noise_XXhfs_25519+MLKEM1024_ChaChaPoly_SHA256` (default offer).
+
+The initiator sends an XX first message with either an empty Noise payload
+or one nonzero protocol ID followed by that protocol's first message. The
+embedded handshake uses independent keys, the ID byte as its prologue and
+an empty first payload. XX uses an empty prologue and hashes the entire offer.
+
+`session::ProtocolPolicy::Prefer(protocol)` offers the specified protocol
+with XX fallback. Responders accept any supported offer and use XX for an
+empty payload. They reject unknown IDs, explicit `0x00` and malformed offers.
+`Require(protocol)` permits only the specified protocol. XX-only responders
+ignore offers just like peers predating negotiation.
+
+The initiator tries the same reply with the offered protocol first and, if
+allowed, XX. Only the selected handshake exchanges remote attestation key
+bindings. An attestation failure never triggers fallback.
+
+New suites must use a fresh ID and the same three-message flow as XX.
+Deploy support on negotiating responders before initiators start offering
+that ID, since those responders reject offers they do not recognize.
+
 #### Key Manager Policy Update
 
 #### Abort

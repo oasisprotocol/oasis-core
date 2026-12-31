@@ -2,7 +2,10 @@
 use std::{collections::HashSet, io::Write, mem, sync::Arc};
 
 use anyhow::Result;
+use num_derive::FromPrimitive;
+use num_traits::FromPrimitive;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use super::types::Message;
 use crate::{
@@ -19,8 +22,12 @@ use crate::{
     identity::Identity,
 };
 
-/// Noise protocol pattern.
-const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
+mod hfs;
+#[cfg(test)]
+mod test;
+
+/// Every session starts with this handshake, whose payload may carry one alternative.
+const BASE_PROTOCOL: Protocol = Protocol::Xx25519ChaChaPolySha256;
 /// RAK signature session binding context.
 const RAK_SESSION_BINDING_CONTEXT: [u8; 8] = *b"EkRakRpc";
 
@@ -49,6 +56,53 @@ enum SessionError {
     RuntimeNotSet,
 }
 
+/// Stable identifiers for Noise suites with the XX message and RAK binding flow.
+/// Never renumber or reuse an identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, FromPrimitive)]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum Protocol {
+    /// `Noise_XX_25519_ChaChaPoly_SHA256`. Implicit; never sent as an offer.
+    Xx25519ChaChaPolySha256 = 0x00,
+    /// `Noise_XXhfs_25519+MLKEM1024_ChaChaPoly_SHA256`.
+    XxHfs25519MlKem1024ChaChaPolySha256 = 0x01,
+}
+
+impl Protocol {
+    fn builder<'a>(self) -> Result<snow::Builder<'a>, snow::Error> {
+        match self {
+            Self::Xx25519ChaChaPolySha256 => "Noise_XX_25519_ChaChaPoly_SHA256"
+                .parse()
+                .map(snow::Builder::new),
+            Self::XxHfs25519MlKem1024ChaChaPolySha256 => hfs::builder(),
+        }
+    }
+}
+
+/// Which Noise protocols to offer and accept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtocolPolicy {
+    /// Offer this protocol with XX fallback. Responders accept any supported protocol.
+    Prefer(Protocol),
+    /// Establish sessions only with this protocol. XX-only responders ignore offers.
+    Require(Protocol),
+}
+
+impl Default for ProtocolPolicy {
+    fn default() -> Self {
+        Self::Prefer(Protocol::XxHfs25519MlKem1024ChaChaPolySha256)
+    }
+}
+
+impl ProtocolPolicy {
+    fn allows(self, protocol: Protocol) -> bool {
+        match self {
+            Self::Prefer(_) => true,
+            Self::Require(required) => protocol == required,
+        }
+    }
+}
+
 /// Information about a session.
 pub struct SessionInfo {
     /// RAK binding.
@@ -59,10 +113,108 @@ pub struct SessionInfo {
     pub endorsed_by: Option<PublicKey>,
 }
 
+struct Handshake {
+    protocol: Protocol,
+    // With hfs enabled snow reserves a large KEM buffer, even for legacy handshakes.
+    state: Box<snow::HandshakeState>,
+    local_static_pub: Vec<u8>,
+}
+
+impl Handshake {
+    fn new(protocol: Protocol, initiator: bool) -> Result<Self> {
+        let mut builder = protocol.builder()?;
+        // Bind the offer ID to the embedded handshake. The original XX prologue stays empty.
+        let id = [protocol as u8];
+        if protocol != BASE_PROTOCOL {
+            builder = builder.prologue(&id)?;
+        }
+        let keypair = builder.generate_keypair()?;
+        let private = Zeroizing::new(keypair.private);
+        let builder = builder.local_private_key(&private)?;
+        let state = if initiator {
+            builder.build_initiator()?
+        } else {
+            builder.build_responder()?
+        };
+        Ok(Self {
+            protocol,
+            state: Box::new(state),
+            local_static_pub: keypair.public,
+        })
+    }
+
+    fn write_offer(
+        mut self,
+        policy: ProtocolPolicy,
+        buf: &mut [u8],
+    ) -> Result<(Self, Option<Self>, usize)> {
+        let protocol = match policy {
+            ProtocolPolicy::Prefer(p) | ProtocolPolicy::Require(p) => p,
+        };
+        if protocol == BASE_PROTOCOL {
+            let len = self.state.write_message(&[], buf)?;
+            return Ok((self, None, len));
+        }
+
+        // Use independent keys and pass the entire offer through XX so that stripping it
+        // invalidates even a response using the base protocol.
+        let mut offered = Self::new(protocol, true)?;
+        let len = offered.state.write_message(&[], buf)?;
+        let offer = [&[protocol as u8], &buf[..len]].concat();
+        let len = self.state.write_message(&offer, buf)?;
+        let fallback = policy.allows(BASE_PROTOCOL).then_some(self);
+        Ok((offered, fallback, len))
+    }
+
+    fn read_offer(mut self, policy: ProtocolPolicy, data: &[u8], buf: &mut [u8]) -> Result<Self> {
+        let len = self.state.read_message(data, buf)?;
+        if policy == ProtocolPolicy::Require(BASE_PROTOCOL)
+            || (len == 0 && policy.allows(BASE_PROTOCOL))
+        {
+            return Ok(self);
+        }
+
+        // An offer is exactly one non-base protocol ID and its first message, with no
+        // nested payload. Unknown or malformed offers must not trigger fallback.
+        let (&id, first) = buf[..len].split_first().ok_or(SessionError::InvalidInput)?;
+        let protocol = Protocol::from_u8(id).ok_or(SessionError::InvalidInput)?;
+        if protocol == BASE_PROTOCOL || !policy.allows(protocol) {
+            return Err(SessionError::InvalidInput.into());
+        }
+        let mut offered = Self::new(protocol, false)?;
+        offered.state.read_message(first, &mut [])?;
+        Ok(offered)
+    }
+
+    fn rak_binding(&self, cfg: &Config) -> Result<Vec<u8>> {
+        let Some(identity) = &cfg.identity else {
+            return Ok(vec![]);
+        };
+        let Some(quote) = identity.quote() else {
+            return Ok(vec![]);
+        };
+
+        let binding = identity.sign(&RAK_SESSION_BINDING_CONTEXT, &self.local_static_pub)?;
+        if cfg.use_endorsement {
+            if let Some(ect) = identity.endorsed_capability_tee() {
+                return Ok(cbor::to_vec(RAKBinding::V2 { ect, binding }));
+            }
+        }
+        Ok(cbor::to_vec(RAKBinding::V1 {
+            rak_pub: identity.public_rak(),
+            binding,
+            quote: (*quote).clone(),
+        }))
+    }
+}
+
 enum State {
-    Handshake1(snow::HandshakeState),
-    Handshake2(snow::HandshakeState),
-    Transport(snow::TransportState),
+    Handshake1(Handshake),
+    Handshake2 {
+        preferred: Handshake,
+        fallback: Option<Handshake>,
+    },
+    Transport(snow::TransportState, Protocol),
     UnauthenticatedTransport(snow::TransportState),
     Closed,
 }
@@ -70,7 +222,6 @@ enum State {
 /// An encrypted and authenticated RPC session.
 pub struct Session {
     cfg: Config,
-    local_static_pub: Vec<u8>,
     remote_node: Option<signature::PublicKey>,
     info: Option<Arc<SessionInfo>>,
     state: State,
@@ -78,15 +229,14 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(handshake_state: snow::HandshakeState, local_static_pub: Vec<u8>, cfg: Config) -> Self {
-        Self {
+    fn new(cfg: Config, initiator: bool) -> Result<Self> {
+        Ok(Self {
             cfg,
-            local_static_pub,
             remote_node: None,
             info: None,
-            state: State::Handshake1(handshake_state),
+            state: State::Handshake1(Handshake::new(BASE_PROTOCOL, initiator)?),
             buf: vec![0u8; 65535],
-        }
+        })
     }
 
     /// Process incoming data.
@@ -102,53 +252,70 @@ impl Session {
         // Replace the state with a closed state. In case processing fails for whatever
         // reason, this will cause the session to be torn down.
         match mem::replace(&mut self.state, State::Closed) {
-            State::Handshake1(mut state) => {
-                if state.is_initiator() {
-                    // Initiator only sends in this state.
+            State::Handshake1(outer) => {
+                let policy = self.cfg.protocol_policy;
+                let (preferred, fallback, len) = if outer.state.is_initiator() {
                     if !data.is_empty() {
                         return Err(SessionError::InvalidInput.into());
                     }
-
-                    // -> e
-                    let len = state.write_message(&[], &mut self.buf)?;
-                    writer.write_all(&self.buf[..len])?;
+                    outer.write_offer(policy, &mut self.buf)?
                 } else {
-                    // <- e
-                    state.read_message(data, &mut self.buf)?;
-
-                    // -> e, ee, s, es
-                    let len = state.write_message(&self.get_rak_binding(), &mut self.buf)?;
-                    writer.write_all(&self.buf[..len])?;
-                }
-
-                self.state = State::Handshake2(state);
+                    let mut selected = outer.read_offer(policy, data, &mut self.buf)?;
+                    // -> e, ee, [ekem1,] s, es
+                    let binding = selected.rak_binding(&self.cfg)?;
+                    let len = selected.state.write_message(&binding, &mut self.buf)?;
+                    (selected, None, len)
+                };
+                writer.write_all(&self.buf[..len])?;
+                self.state = State::Handshake2 {
+                    preferred,
+                    fallback,
+                };
             }
-            State::Handshake2(mut state) => {
-                // Process data sent during Handshake1 phase.
-                let len = state.read_message(data, &mut self.buf)?;
-                let remote_static = state
+            State::Handshake2 {
+                mut preferred,
+                fallback,
+            } => {
+                // An XX reply may be too short for the offered protocol or fail to authenticate.
+                // Try only the same bytes, and commit to the protocol before verifying the RAK.
+                let (mut selected, len) =
+                    match (preferred.state.read_message(data, &mut self.buf), fallback) {
+                        (Ok(len), _) => (preferred, len),
+                        (Err(snow::Error::Input | snow::Error::Decrypt), Some(mut fallback)) => {
+                            let len = fallback.state.read_message(data, &mut self.buf)?;
+                            (fallback, len)
+                        }
+                        (Err(err), _) => return Err(err.into()),
+                    };
+                let remote_static = selected
+                    .state
                     .get_remote_static()
-                    .expect("dh exchange just happened");
+                    .ok_or(SessionError::InvalidState)?;
                 let auth_info = self
                     .verify_rak_binding(&self.buf[..len], remote_static)
                     .await;
 
-                if state.is_initiator() {
+                if selected.state.is_initiator() {
                     // -> s, se
-                    let len = state.write_message(&self.get_rak_binding(), &mut self.buf)?;
+                    let binding = selected.rak_binding(&self.cfg)?;
+                    let len = selected.state.write_message(&binding, &mut self.buf)?;
                     writer.write_all(&self.buf[..len])?;
                 }
 
                 match auth_info {
                     Ok(auth_info) => {
                         self.info = auth_info;
-                        self.state = State::Transport(state.into_transport_mode()?);
+                        self.state = State::Transport(
+                            selected.state.into_transport_mode()?,
+                            selected.protocol,
+                        );
                     }
-                    Err(_) if state.is_initiator() => {
+                    Err(_) if selected.state.is_initiator() => {
                         // There was an error authenticating the session and we are the initiator.
                         // Transition into unauthenticated transport state so we can notify the
                         // other side of the close.
-                        self.state = State::UnauthenticatedTransport(state.into_transport_mode()?);
+                        self.state =
+                            State::UnauthenticatedTransport(selected.state.into_transport_mode()?);
                     }
                     Err(err) => {
                         // There was an authentication error and we are not the initiator, abort.
@@ -156,12 +323,12 @@ impl Session {
                     }
                 }
             }
-            State::Transport(mut state) => {
+            State::Transport(mut state, protocol) => {
                 // TODO: Restore session in case of errors.
                 let len = state.read_message(data, &mut self.buf)?;
                 let msg = cbor::from_slice(&self.buf[..len])?;
 
-                self.state = State::Transport(state);
+                self.state = State::Transport(state, protocol);
                 return Ok(Some(msg));
             }
             State::Closed | State::UnauthenticatedTransport(_) => {
@@ -178,7 +345,7 @@ impl Session {
     /// be transmitted to the remote session counterpart.
     pub fn write_message<W: Write>(&mut self, msg: Message, mut writer: W) -> Result<()> {
         let state = match self.state {
-            State::Transport(ref mut state) => state,
+            State::Transport(ref mut state, _) => state,
             State::UnauthenticatedTransport(ref mut state) if matches!(msg, Message::Close) => {
                 state
             }
@@ -197,38 +364,6 @@ impl Session {
     /// or receive messages and any such use will result in an error.
     pub fn close(&mut self) {
         self.state = State::Closed;
-    }
-
-    fn get_rak_binding(&self) -> Vec<u8> {
-        match self.cfg.identity {
-            Some(ref identity) => {
-                if identity.quote().is_none() {
-                    return vec![];
-                }
-
-                let binding = identity
-                    .sign(&RAK_SESSION_BINDING_CONTEXT, &self.local_static_pub)
-                    .unwrap();
-
-                if self.cfg.use_endorsement {
-                    // Use endorsed TEE capability when available.
-                    if let Some(ect) = identity.endorsed_capability_tee() {
-                        return cbor::to_vec(RAKBinding::V2 { ect, binding });
-                    }
-                }
-
-                // Use the local RAK and quote.
-                let rak_pub = identity.public_rak();
-                let quote = identity.quote().expect("quote is configured");
-
-                cbor::to_vec(RAKBinding::V1 {
-                    rak_pub,
-                    binding,
-                    quote: (*quote).clone(),
-                })
-            }
-            None => vec![],
-        }
     }
 
     async fn verify_rak_binding(
@@ -272,10 +407,18 @@ impl Session {
         self.info.clone()
     }
 
+    /// Negotiated protocol, available once the session is connected.
+    pub fn protocol(&self) -> Option<Protocol> {
+        match self.state {
+            State::Transport(_, protocol) => Some(protocol),
+            _ => None,
+        }
+    }
+
     /// Whether the session handshake has completed and the session
     /// is in transport mode.
     pub fn is_connected(&self) -> bool {
-        matches!(self.state, State::Transport(_))
+        matches!(self.state, State::Transport(..))
     }
 
     /// Whether the session is connected to one of the given nodes.
@@ -443,6 +586,7 @@ impl RAKBinding {
 /// Session configuration.
 #[derive(Clone, Default)]
 struct Config {
+    protocol_policy: ProtocolPolicy,
     consensus_verifier: Option<Arc<dyn Verifier>>,
     identity: Option<Arc<Identity>>,
     remote_enclaves: Option<HashSet<EnclaveIdentity>>,
@@ -458,6 +602,17 @@ pub struct Builder {
 }
 
 impl Builder {
+    /// Return the configured Noise protocol policy.
+    pub fn get_protocol_policy(&self) -> ProtocolPolicy {
+        self.cfg.protocol_policy
+    }
+
+    /// Configure Noise negotiation for both initiator and responder sessions.
+    pub fn protocol_policy(mut self, policy: ProtocolPolicy) -> Self {
+        self.cfg.protocol_policy = policy;
+        self
+    }
+
     /// Return remote enclave identities if configured in the builder.
     pub fn get_remote_enclaves(&self) -> &Option<HashSet<EnclaveIdentity>> {
         &self.cfg.remote_enclaves
@@ -514,31 +669,13 @@ impl Builder {
         self
     }
 
-    fn build<'a>(self) -> (snow::Builder<'a>, snow::Keypair, Config) {
-        let noise_builder = snow::Builder::new(NOISE_PATTERN.parse().unwrap());
-        let keypair = noise_builder.generate_keypair().unwrap();
-        let cfg = self.cfg;
-
-        (noise_builder, keypair, cfg)
-    }
-
     /// Build initiator session.
     pub fn build_initiator(self) -> Result<Session> {
-        let (builder, keypair, cfg) = self.build();
-        let session = builder
-            .local_private_key(&keypair.private)?
-            .build_initiator()?;
-        let session = Session::new(session, keypair.public, cfg);
-        Ok(session)
+        Session::new(self.cfg, true)
     }
 
     /// Build responder session.
     pub fn build_responder(self) -> Result<Session> {
-        let (builder, keypair, cfg) = self.build();
-        let session = builder
-            .local_private_key(&keypair.private)?
-            .build_responder()?;
-        let session = Session::new(session, keypair.public, cfg);
-        Ok(session)
+        Session::new(self.cfg, false)
     }
 }
