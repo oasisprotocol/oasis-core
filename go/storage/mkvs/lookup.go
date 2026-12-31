@@ -132,11 +132,31 @@ func (t *tree) doGet(
 		// Internal node.
 		bitLength := bitDepth + n.LabelBitLength
 
-		// Does lookup key end here? Look into LeafNode.
 		keyBitLength, err := key.BitLength()
 		if err != nil {
 			return nil, err
 		}
+
+		// A key that does not continue with the label is not stored in this subtree. In case the
+		// node has local modifications, do not visit any children then, as its label may have been
+		// merged (e.g., when a removal collapsed a branch), so that the bits of the key select a child
+		// that a remote syncer cannot locate by following the key from the root of the synced tree.
+		//
+		// Below such nodes the tree matches the synced tree, where the remote syncer follows the bits
+		// of the key the same way, so clean nodes are not checked to keep lookups fast. This also keeps
+		// the proofs served by SyncGet unchanged, as it requires the tree to be clean, so that they
+		// still include the nodes that clients without this check request.
+		if !n.Clean {
+			follows, err := key.HasPrefixAt(keyBitLength, bitDepth, n.Label, n.LabelBitLength)
+			if err != nil {
+				return nil, err
+			}
+			if !follows {
+				return nil, nil
+			}
+		}
+
+		// Does lookup key end here? Look into LeafNode.
 		switch {
 		case keyBitLength == bitLength:
 			if opts.includeSiblings {

@@ -74,17 +74,16 @@ impl<T: ImmutableMKVS> ImmutableState<'_, T> {
 
     /// Returns the list of all key manager statuses.
     pub fn statuses(&self) -> Result<Vec<Status>, StateError> {
-        let mut it = self.mkvs.iter();
-        it.seek(&StatusKeyFmt::default().encode_partial(0));
-
         let mut result: Vec<Status> = Vec::new();
-
-        while let Some(value) = it
-            .next()
-            .and_then(|(key, value)| StatusKeyFmt::decode(&key).map(|_| value))
-        {
-            result.push(self.decode_status(&value)?)
-        }
+        super::scan(
+            self.mkvs,
+            &StatusKeyFmt::default().encode_partial(0),
+            StatusKeyFmt::decode,
+            |_, value| {
+                result.push(self.decode_status(value)?);
+                Ok(())
+            },
+        )?;
 
         Ok(result)
     }

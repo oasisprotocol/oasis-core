@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -314,6 +315,85 @@ func testOversizedChunks(t *testing.T, factory dbApi.Factory) {
 	require.EqualValues(1, cp.Version, "version should be correct")
 	require.EqualValues(root, cp.Root, "checkpoint root should be correct")
 	require.Len(cp.Chunks, 100, "there should be the correct number of chunks")
+}
+
+// cancelAfterContext is a context that becomes canceled once its error has been checked the given
+// number of times, so that cancellation can be injected at each point where it is checked.
+type cancelAfterContext struct {
+	context.Context
+
+	remaining int
+	checks    int
+	done      chan struct{}
+}
+
+func newCancelAfterContext(checks int) *cancelAfterContext {
+	return &cancelAfterContext{
+		Context:   context.Background(),
+		remaining: checks,
+		done:      make(chan struct{}),
+	}
+}
+
+func (c *cancelAfterContext) Done() <-chan struct{} {
+	return c.done
+}
+
+func (c *cancelAfterContext) Err() error {
+	c.checks++
+	if c.remaining > 0 {
+		c.remaining--
+		return nil
+	}
+	select {
+	case <-c.done:
+	default:
+		close(c.done)
+	}
+	return context.Canceled
+}
+
+func TestCreateCheckpointCanceled(t *testing.T) {
+	require := require.New(t)
+
+	dir := t.TempDir()
+	ndb, err := pathbadger.New(&dbApi.Config{
+		DB:           filepath.Join(dir, "db"),
+		Namespace:    testNs,
+		MaxCacheSize: 16 * 1024 * 1024,
+	})
+	require.NoError(err, "New")
+	defer ndb.Close()
+	root, err := populateDB(t.Context(), ndb, testNs, 100, rand.New(rand.NewSource(1)))
+	require.NoError(err, "populateDB")
+
+	fc, err := NewFileCreator(filepath.Join(dir, "checkpoints"), ndb)
+	require.NoError(err, "NewFileCreator")
+	const chunkSize = 1024
+
+	// Create the checkpoint without cancellation, counting how often cancellation is checked.
+	ctx := newCancelAfterContext(math.MaxInt)
+	expected, err := fc.CreateCheckpoint(ctx, root, chunkSize, 0)
+	require.NoError(err, "CreateCheckpoint")
+	require.Greater(len(expected.Chunks), 1, "there should be multiple chunks")
+	err = fc.DeleteCheckpoint(t.Context(), 1, root)
+	require.NoError(err, "DeleteCheckpoint")
+
+	// Cancel at each point where cancellation is checked. Creation must either fail without
+	// creating a checkpoint, or create the complete checkpoint.
+	for checks := 0; checks < ctx.checks; checks++ {
+		cp, err := fc.CreateCheckpoint(newCancelAfterContext(checks), root, chunkSize, 0)
+		if err != nil {
+			require.ErrorIs(err, context.Canceled, "CreateCheckpoint canceled after %d checks", checks)
+			_, err = fc.GetCheckpoint(t.Context(), 1, root)
+			require.ErrorIs(err, ErrCheckpointNotFound, "GetCheckpoint after canceling after %d checks", checks)
+			continue
+		}
+		require.Len(cp.Chunks, len(expected.Chunks), "chunks created when canceling after %d checks", checks)
+		require.Equal(expected, cp, "checkpoint created when canceling after %d checks", checks)
+		err = fc.DeleteCheckpoint(t.Context(), 1, root)
+		require.NoError(err, "DeleteCheckpoint")
+	}
 }
 
 func TestPruneGapAfterCheckpointRestore(t *testing.T) {

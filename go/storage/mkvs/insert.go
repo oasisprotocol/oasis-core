@@ -23,6 +23,7 @@ func (t *tree) Insert(ctx context.Context, key, value []byte) error {
 
 	// Remember where the path from root to target node ends (will end).
 	t.cache.markPosition()
+	defer t.cache.unpinNodes()
 
 	var result insertResult
 	result, err := t.doInsert(ctx, t.cache.pendingRoot, 0, key, value)
@@ -90,6 +91,9 @@ func (t *tree) doInsert( // nolint: gocyclo
 		}
 		return result, nil
 	case *node.InternalNode:
+		// Keep the node resident while it is being updated.
+		t.cache.pinNode(ptr)
+
 		cpLength, err := n.Label.CommonPrefixLen(n.LabelBitLength, keyRemainder, keyBitLength-bitDepth)
 		if err != nil {
 			return insertResult{}, err
@@ -124,15 +128,7 @@ func (t *tree) doInsert( // nolint: gocyclo
 			}
 
 			if !n.LeafNode.IsClean() || !n.Left.IsClean() || !n.Right.IsClean() {
-				if n.Clean {
-					// Node was clean so old node is eligible for removal.
-					t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr.ExtractUnchecked())
-				}
-
-				n.Clean = false
-				ptr.SetDirty()
-				// No longer eligible for eviction as it is dirty.
-				t.cache.rollbackNode(ptr)
+				t.markInternalDirty(ptr, n)
 			}
 
 			result.newRoot = ptr
@@ -145,15 +141,7 @@ func (t *tree) doInsert( // nolint: gocyclo
 		n.Label = labelSuffix
 		n.LabelBitLength = n.LabelBitLength - cpLength
 
-		if n.Clean {
-			// Node was clean so old node is eligible for removal.
-			t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr.ExtractUnchecked())
-		}
-
-		n.Clean = false
-		ptr.SetDirty()
-		// No longer eligible for eviction as it is dirty.
-		t.cache.rollbackNode(ptr)
+		t.markInternalDirty(ptr, n)
 
 		newLeaf := t.cache.newLeafNode(key, val)
 		var leafNode, left, right *node.Pointer

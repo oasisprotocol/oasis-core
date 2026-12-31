@@ -113,6 +113,26 @@ impl Tree {
                 let node_ref = node_ref.unwrap();
                 if let NodeBox::Internal(ref mut n) = *node_ref.borrow_mut() {
                     // Internal node.
+                    // A key that does not continue with the label is not stored in this subtree.
+                    // In case the node has local modifications, do not visit any children then, as
+                    // its label may have been merged (e.g., when a removal collapsed a branch), so
+                    // that the bits of the key select a child that a remote syncer cannot locate
+                    // by following the key from the root of the synced tree.
+                    //
+                    // Below such nodes the tree matches the synced tree, where the remote syncer
+                    // follows the bits of the key the same way, so clean nodes are not checked to
+                    // keep lookups fast.
+                    if !n.clean
+                        && !key.has_prefix_at(
+                            key.bit_length(),
+                            bit_depth,
+                            &n.label,
+                            n.label_bit_length,
+                        )
+                    {
+                        return Ok(None);
+                    }
+
                     // Does lookup key end here? Look into LeafNode.
                     if key.bit_length() == bit_depth + n.label_bit_length {
                         return self._get(

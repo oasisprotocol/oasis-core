@@ -55,17 +55,16 @@ impl<T: ImmutableMKVS> ImmutableState<'_, T> {
 
     /// Returns the list of all registered nodes.
     pub fn nodes(&self) -> Result<Vec<Node>, StateError> {
-        let mut it = self.mkvs.iter();
-        it.seek(&SignedNodeKeyFmt::default().encode_partial(0));
-
         let mut result: Vec<Node> = Vec::new();
-
-        while let Some(value) = it
-            .next()
-            .and_then(|(key, value)| SignedNodeKeyFmt::decode(&key).map(|_| value))
-        {
-            result.push(self.decode_node(&value)?)
-        }
+        super::scan(
+            self.mkvs,
+            &SignedNodeKeyFmt::default().encode_partial(0),
+            SignedNodeKeyFmt::decode,
+            |_, value| {
+                result.push(self.decode_node(value)?);
+                Ok(())
+            },
+        )?;
 
         Ok(result)
     }

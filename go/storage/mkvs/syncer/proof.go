@@ -176,9 +176,14 @@ func (b *ProofBuilder) Include(n node.Node) {
 	b.size += 1 + uint64(len(pn.serialized))
 }
 
+// HasNode returns true if the node with the given hash has already been included.
+func (b *ProofBuilder) HasNode(h hash.Hash) bool {
+	return b.included[h] != nil
+}
+
 // HasSubtreeRoot returns true if the subtree root node has already been included.
 func (b *ProofBuilder) HasSubtreeRoot() bool {
-	return b.included[b.subtree] != nil
+	return b.HasNode(b.subtree)
 }
 
 // GetSubtreeRoot returns the subtree root hash for this proof.

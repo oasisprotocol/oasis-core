@@ -1,11 +1,13 @@
 package roothash
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/oasisprotocol/oasis-core/go/common"
 	"github.com/oasisprotocol/oasis-core/go/common/cbor"
 	abciAPI "github.com/oasisprotocol/oasis-core/go/consensus/cometbft/api"
 	roothashState "github.com/oasisprotocol/oasis-core/go/consensus/cometbft/apps/roothash/state"
@@ -159,6 +161,12 @@ func changeMaxPastRootsStored(require *require.Assertions, app *Application, ctx
 	require.Equal(newMaxPRS, cp.MaxPastRootsStored, "consensus parameters should change")
 }
 
+func pastRoundRootsCount(ctx context.Context, t *testing.T, state *roothashState.MutableState, runtimeID common.Namespace) uint64 {
+	count, err := state.PastRoundRootsCount(ctx, runtimeID)
+	require.NoError(t, err, "PastRoundRootsCount")
+	return count
+}
+
 func TestMaxPastRootsStoredMulti(t *testing.T) {
 	require := require.New(t)
 
@@ -209,14 +217,14 @@ func TestMaxPastRootsStoredMulti(t *testing.T) {
 			rootsA, err := state.PastRoundRoots(ctx, rtA.ID)
 			require.NoError(err, "PastRoundRoots")
 			require.EqualValues(1, len(rootsA))
-			require.EqualValues(len(rootsA), state.PastRoundRootsCount(ctx, rtA.ID))
+			require.EqualValues(len(rootsA), pastRoundRootsCount(ctx, t, state, rtA.ID))
 			require.EqualValues(genBlk[a].Header.StateRoot, rootsA[0].StateRoot)
 			require.EqualValues(genBlk[a].Header.IORoot, rootsA[0].IORoot)
 
 			rootsB, err := state.PastRoundRoots(ctx, rtB.ID)
 			require.NoError(err, "PastRoundRoots")
 			require.EqualValues(1, len(rootsB))
-			require.EqualValues(len(rootsB), state.PastRoundRootsCount(ctx, rtB.ID))
+			require.EqualValues(len(rootsB), pastRoundRootsCount(ctx, t, state, rtB.ID))
 			require.EqualValues(genBlk[b].Header.StateRoot, rootsB[0].StateRoot)
 			require.EqualValues(genBlk[b].Header.IORoot, rootsB[0].IORoot)
 
@@ -231,7 +239,7 @@ func TestMaxPastRootsStoredMulti(t *testing.T) {
 		roots, err := state.PastRoundRoots(ctx, rt[id].ID)
 		require.NoError(err, "PastRoundRoots")
 		require.EqualValues(2, len(roots))
-		require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, rt[id].ID))
+		require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, rt[id].ID))
 		require.EqualValues(genBlk[id].Header.StateRoot, roots[0].StateRoot)
 		require.EqualValues(genBlk[id].Header.IORoot, roots[0].IORoot)
 		require.EqualValues(blk1[id].Header.StateRoot, roots[1].StateRoot)
@@ -249,7 +257,7 @@ func TestMaxPastRootsStoredMulti(t *testing.T) {
 		roots, err := state.PastRoundRoots(ctx, rt[id].ID)
 		require.NoError(err, "PastRoundRoots")
 		require.EqualValues(2, len(roots))
-		require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, rt[id].ID))
+		require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, rt[id].ID))
 		require.EqualValues(blk1[id].Header.StateRoot, roots[1].StateRoot)
 		require.EqualValues(blk1[id].Header.IORoot, roots[1].IORoot)
 		require.EqualValues(blk2[id].Header.StateRoot, roots[2].StateRoot)
@@ -266,7 +274,7 @@ func TestMaxPastRootsStoredMulti(t *testing.T) {
 		roots, err := state.PastRoundRoots(ctx, rt[id].ID)
 		require.NoError(err, "PastRoundRoots")
 		require.EqualValues(2, len(roots))
-		require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, rt[id].ID))
+		require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, rt[id].ID))
 		require.EqualValues(blk1[id].Header.StateRoot, roots[1].StateRoot)
 		require.EqualValues(blk1[id].Header.IORoot, roots[1].IORoot)
 		require.EqualValues(blk2[id].Header.StateRoot, roots[2].StateRoot)
@@ -311,7 +319,7 @@ func TestChangeMaxPastRootsStored(t *testing.T) {
 	roots, err := state.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(1, len(roots))
-	require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, runtime.ID))
 	require.EqualValues(blk.Header.StateRoot, roots[0].StateRoot)
 	require.EqualValues(blk.Header.IORoot, roots[0].IORoot)
 
@@ -325,7 +333,7 @@ func TestChangeMaxPastRootsStored(t *testing.T) {
 	roots, err = state.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(2, len(roots))
-	require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, runtime.ID))
 	require.EqualValues(blk.Header.StateRoot, roots[0].StateRoot)
 	require.EqualValues(blk.Header.IORoot, roots[0].IORoot)
 	require.EqualValues(blk1.Header.StateRoot, roots[1].StateRoot)
@@ -364,7 +372,7 @@ func TestChangeMaxPastRootsStored(t *testing.T) {
 	roots, err = state.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(1, len(roots))
-	require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, runtime.ID))
 	require.EqualValues(blk3.Header.StateRoot, roots[3].StateRoot)
 	require.EqualValues(blk3.Header.IORoot, roots[3].IORoot)
 
@@ -388,7 +396,7 @@ func TestChangeMaxPastRootsStored(t *testing.T) {
 	roots, err = state.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(2, len(roots))
-	require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, runtime.ID))
 	require.EqualValues(blk3.Header.StateRoot, roots[3].StateRoot)
 	require.EqualValues(blk3.Header.IORoot, roots[3].IORoot)
 	require.EqualValues(blk4.Header.StateRoot, roots[4].StateRoot)
@@ -399,7 +407,7 @@ func TestChangeMaxPastRootsStored(t *testing.T) {
 	roots, err = state.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(2, len(roots))
-	require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, runtime.ID))
 	require.EqualValues(blk4.Header.StateRoot, roots[4].StateRoot)
 	require.EqualValues(blk4.Header.IORoot, roots[4].IORoot)
 	require.EqualValues(blk5.Header.StateRoot, roots[5].StateRoot)
@@ -414,7 +422,7 @@ func TestChangeMaxPastRootsStored(t *testing.T) {
 	roots, err = state.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(2, len(roots))
-	require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, runtime.ID))
 	require.EqualValues(blk5.Header.StateRoot, roots[5].StateRoot)
 	require.EqualValues(blk5.Header.IORoot, roots[5].IORoot)
 	require.EqualValues(blk6.Header.StateRoot, roots[6].StateRoot)
@@ -440,7 +448,7 @@ func TestChangeMaxPastRootsStored(t *testing.T) {
 	roots, err = state.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(0, len(roots))
-	require.EqualValues(len(roots), state.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, state, runtime.ID))
 
 	rfr7, err := state.RoundRoots(ctx, runtime.ID, 7)
 	require.NoError(err, "RoundRoots 7")

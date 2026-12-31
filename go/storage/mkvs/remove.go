@@ -26,6 +26,7 @@ func (t *tree) RemoveExisting(ctx context.Context, key []byte) ([]byte, error) {
 
 	// Remember where the path from root to target node ends (will end).
 	t.cache.markPosition()
+	defer t.cache.unpinNodes()
 
 	newRoot, changed, existing, err := t.doRemove(ctx, t.cache.pendingRoot, 0, key)
 	if err != nil {
@@ -55,6 +56,30 @@ func (t *tree) RemoveExisting(ctx context.Context, key []byte) ([]byte, error) {
 func (t *tree) Remove(ctx context.Context, key []byte) error {
 	_, err := t.RemoveExisting(ctx, key)
 	return err
+}
+
+// hasNode returns true iff the pointer refers to an existing node, without fetching it.
+//
+// This must be consistent with derefNodePtr, which returns no node for all other pointers.
+func hasNode(ptr *node.Pointer) bool {
+	if ptr == nil {
+		return false
+	}
+	if ptr.Node != nil {
+		return true
+	}
+	return ptr.Clean && !ptr.Hash.IsEmpty()
+}
+
+// countNodes returns the number of pointers that refer to existing nodes.
+func countNodes(ptrs ...*node.Pointer) int {
+	var count int
+	for _, ptr := range ptrs {
+		if hasNode(ptr) {
+			count++
+		}
+	}
+	return count
 }
 
 // doRemove removes the key from the subtree rooted at ptr.
@@ -87,9 +112,25 @@ func (t *tree) doRemove(
 		// Remove from nil node.
 		return nil, false, nil, nil
 	case *node.InternalNode:
+		// Keep the node resident while it is being updated.
+		t.cache.pinNode(ptr)
+
 		// Remove from internal node and recursively collapse the branch, if
 		// needed.
 		bitLength := bitDepth + n.LabelBitLength
+
+		// A key that does not continue with the label of a node with local modifications is not
+		// stored in this subtree, and a remote syncer may not be able to locate its children with the
+		// key (see doGet).
+		if !n.Clean {
+			follows, err := key.HasPrefixAt(keyBitLength, bitDepth, n.Label, n.LabelBitLength)
+			if err != nil {
+				return nil, false, nil, err
+			}
+			if !follows {
+				return ptr, false, nil, nil
+			}
+		}
 
 		var child **node.Pointer
 		switch {
@@ -110,83 +151,26 @@ func (t *tree) doRemove(
 		}
 		*child = newChild
 
-		// Fetch and check the remaining children.
-		var remainingLeaf node.Node
-		if n.LeafNode != nil {
-			// NOTE: The leaf node is always included with the internal node.
-			if n.LeafNode.Node == nil {
-				// Never treat an existing leaf as removed.
-				return nil, changed, nil, errLeafNodeMissing
-			}
-			remainingLeaf = n.LeafNode.Node
+		// NOTE: The leaf node is always included with the internal node.
+		if n.LeafNode != nil && n.LeafNode.Node == nil {
+			// Never treat an existing leaf as removed.
+			return nil, changed, nil, errLeafNodeMissing
 		}
-		remainingLeft, err := t.cache.derefNodePtr(ctx, n.Left, t.newFetcherSyncGet(key, true))
+
+		if !changed {
+			return ptr, false, existing, nil
+		}
+		// Collapse only when a child was emptied and at most one child remains.
+		if hasNode(newChild) || countNodes(n.LeafNode, n.Left, n.Right) > 1 {
+			t.markInternalDirty(ptr, n)
+			return ptr, true, existing, nil
+		}
+
+		newPtr, err := t.collapseBranch(ctx, ptr, n, key)
 		if err != nil {
-			return nil, changed, nil, err
+			return nil, true, nil, err
 		}
-		remainingRight, err := t.cache.derefNodePtr(ctx, n.Right, t.newFetcherSyncGet(key, true))
-		if err != nil {
-			return nil, changed, nil, err
-		}
-
-		// If exactly one child including LeafNode remains, collapse it.
-		if remainingLeaf != nil && remainingLeft == nil && remainingRight == nil {
-			ndLeaf := n.LeafNode
-			n.LeafNode = nil
-			t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr)
-			t.cache.removeNode(ptr)
-			return ndLeaf, true, existing, nil
-		} else if remainingLeaf == nil && (remainingLeft == nil || remainingRight == nil) {
-			var nodePtr *node.Pointer
-			var ndChild node.Node
-			if remainingLeft != nil {
-				nodePtr = n.Left
-				n.Left = nil
-				ndChild = remainingLeft
-			} else {
-				nodePtr = n.Right
-				n.Right = nil
-				ndChild = remainingRight
-			}
-
-			// If child is an internal node, also fix the label.
-			switch inode := ndChild.(type) {
-			case *node.InternalNode:
-				inode.Label, err = n.Label.Merge(n.LabelBitLength, inode.Label, inode.LabelBitLength)
-				if err != nil {
-					// The child has already been detached from this node.
-					return nil, true, nil, err
-				}
-				inode.LabelBitLength += n.LabelBitLength
-				if inode.Clean {
-					// Node was clean so old node is eligible for removal.
-					t.pendingRemovedNodes = append(t.pendingRemovedNodes, nodePtr.ExtractUnchecked())
-				}
-				inode.Clean = false
-				nodePtr.SetDirty()
-				// No longer eligible for eviction as it is dirty.
-				t.cache.rollbackNode(nodePtr)
-			}
-
-			t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr)
-			t.cache.removeNode(ptr)
-			return nodePtr, true, existing, nil
-		}
-
-		// Two or more children including LeafNode remain, just mark dirty bit.
-		if changed {
-			if n.Clean {
-				// Node was clean so old node is eligible for removal.
-				t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr.ExtractUnchecked())
-			}
-
-			n.Clean = false
-			ptr.SetDirty()
-			// No longer eligible for eviction as it is dirty.
-			t.cache.rollbackNode(ptr)
-		}
-
-		return ptr, changed, existing, nil
+		return newPtr, true, existing, nil
 	case *node.LeafNode:
 		// Remove from leaf node.
 		if n.Key.Equal(key) {
@@ -199,4 +183,52 @@ func (t *tree) doRemove(
 	default:
 		panic(fmt.Sprintf("mkvs: unknown node type: %+v", n))
 	}
+}
+
+// collapseBranch replaces the internal node at ptr, from which a removal of the key has emptied a
+// child, with its only remaining child, if any, and returns the pointer to the node that takes its
+// place.
+//
+// As the removal has already modified the in-memory tree, it remains modified on error.
+func (t *tree) collapseBranch(
+	ctx context.Context,
+	ptr *node.Pointer,
+	n *node.InternalNode,
+	key node.Key,
+) (*node.Pointer, error) {
+	// The caller has already checked that at most one child survives.
+	var slot **node.Pointer
+	switch {
+	case n.LeafNode != nil:
+		slot = &n.LeafNode
+	case hasNode(n.Left):
+		slot = &n.Left
+	default:
+		slot = &n.Right // May be nil.
+	}
+
+	survivor := *slot
+	child, err := t.cache.derefNodePtr(ctx, survivor, t.newFetcherSyncGet(key, true))
+	if err != nil {
+		return nil, err
+	}
+	switch child := child.(type) {
+	case *node.InternalNode:
+		label, err := n.Label.Merge(n.LabelBitLength, child.Label, child.LabelBitLength)
+		if err != nil {
+			return nil, err
+		}
+		child.Label = label
+		child.LabelBitLength += n.LabelBitLength
+		t.markInternalDirty(survivor, child)
+	case *node.LeafNode:
+		// A promoted leaf must remain resident until commit.
+		t.cache.rollbackNode(survivor)
+	}
+
+	// Detach the survivor before evicting its former parent.
+	*slot = nil
+	t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr)
+	t.cache.removeNode(ptr)
+	return survivor, nil
 }

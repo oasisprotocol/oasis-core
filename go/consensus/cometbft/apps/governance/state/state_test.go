@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"crypto/rand"
 	"testing"
 
@@ -175,6 +176,44 @@ func TestProposals(t *testing.T) {
 	p, err = s.Proposal(ctx, closedProposal.ID)
 	require.NoError(err, "Proposal()")
 	require.Equal(closedProposal, p, "Queried proposal should match inserted one")
+}
+
+func TestIterationCanceled(t *testing.T) {
+	require := require.New(t)
+
+	appState := abciAPI.NewMockApplicationState(&abciAPI.MockApplicationStateConfig{})
+	ctx := appState.NewContext(abciAPI.ContextBeginBlock)
+	defer ctx.Close()
+
+	s := NewMutableState(ctx.State())
+
+	proposals := initProposals(require, ctx, s)
+	for _, proposal := range proposals {
+		if proposal.Content.Upgrade == nil {
+			continue
+		}
+		err := s.SetPendingUpgrade(ctx, proposal.ID, &proposal.Content.Upgrade.Descriptor)
+		require.NoError(err, "SetPendingUpgrade()")
+	}
+
+	// Iterating with a canceled context must fail instead of returning incomplete results.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	requireCanceled := func(err error, method string) {
+		require.ErrorIs(err, context.Canceled, method)
+		require.True(abciAPI.IsUnavailableStateError(err), method)
+	}
+
+	_, err := s.Proposals(canceledCtx)
+	requireCanceled(err, "Proposals()")
+	_, err = s.ActiveProposals(canceledCtx)
+	requireCanceled(err, "ActiveProposals()")
+	_, err = s.Votes(canceledCtx, proposals[0].ID)
+	requireCanceled(err, "Votes()")
+	_, err = s.PendingUpgrades(canceledCtx)
+	requireCanceled(err, "PendingUpgrades()")
+	err = s.RemovePendingUpgradesForEpoch(canceledCtx, proposals[0].Content.Upgrade.Epoch)
+	requireCanceled(err, "RemovePendingUpgradesForEpoch()")
 }
 
 func TestVotes(t *testing.T) {

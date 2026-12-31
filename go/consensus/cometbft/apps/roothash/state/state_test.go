@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,6 +11,7 @@ import (
 	registry "github.com/oasisprotocol/oasis-core/go/registry/api"
 	"github.com/oasisprotocol/oasis-core/go/roothash/api"
 	"github.com/oasisprotocol/oasis-core/go/roothash/api/block"
+	"github.com/oasisprotocol/oasis-core/go/storage/mkvs"
 )
 
 func TestEvidence(t *testing.T) {
@@ -112,6 +114,50 @@ func TestEvidence(t *testing.T) {
 	require.True(b, "Not expired evidence hash should still exist")
 }
 
+func TestIterationCanceled(t *testing.T) {
+	require := require.New(t)
+
+	appState := abciAPI.NewMockApplicationState(&abciAPI.MockApplicationStateConfig{})
+	ctx := appState.NewContext(abciAPI.ContextBeginBlock)
+	defer ctx.Close()
+
+	// Use an overlay like block execution does, which still returns its own entries after the
+	// iterator of the underlying tree fails.
+	s := NewMutableState(mkvs.NewOverlay(ctx.State()))
+
+	rtID := common.NewTestNamespaceFromSeed([]byte("apps/roothash/state_test: runtime1"), 0)
+	err := s.ScheduleRoundTimeout(ctx, rtID, 10)
+	require.NoError(err, "ScheduleRoundTimeout")
+	h, err := (&api.Evidence{EquivocationExecutor: &api.EquivocationExecutorEvidence{}}).Hash()
+	require.NoError(err, "ev.Hash()")
+	err = s.SetEvidenceHash(ctx, rtID, 0, h)
+	require.NoError(err, "SetEvidenceHash")
+
+	// Iterating with a canceled context must fail instead of returning incomplete results.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	requireCanceled := func(err error, method string) {
+		require.ErrorIs(err, context.Canceled, method)
+		require.True(abciAPI.IsUnavailableStateError(err), method)
+	}
+
+	_, err = s.RuntimesWithRoundTimeouts(canceledCtx, 10)
+	requireCanceled(err, "RuntimesWithRoundTimeouts")
+	_, _, err = s.RuntimesWithRoundTimeoutsAny(canceledCtx)
+	requireCanceled(err, "RuntimesWithRoundTimeoutsAny")
+	_, err = s.PastRoundRoots(canceledCtx, rtID)
+	requireCanceled(err, "PastRoundRoots")
+	_, err = s.PastRoundRootsCount(canceledCtx, rtID)
+	requireCanceled(err, "PastRoundRootsCount")
+	err = s.RemoveExpiredEvidence(canceledCtx, rtID, 10)
+	requireCanceled(err, "RemoveExpiredEvidence")
+
+	// The evidence must not have been removed.
+	exists, err := s.EvidenceHashExists(ctx, rtID, 0, h)
+	require.NoError(err, "EvidenceHashExists")
+	require.True(exists, "evidence hash should still exist")
+}
+
 func TestSeparateRuntimeRoots(t *testing.T) {
 	require := require.New(t)
 
@@ -154,6 +200,12 @@ func TestSeparateRuntimeRoots(t *testing.T) {
 	ioRoot, err := st.IORoot(ctx, runtime.ID)
 	require.NoError(err, "IORoot")
 	require.EqualValues(blk.Header.IORoot, ioRoot)
+}
+
+func pastRoundRootsCount(ctx context.Context, t *testing.T, st *MutableState, runtimeID common.Namespace) uint64 {
+	count, err := st.PastRoundRootsCount(ctx, runtimeID)
+	require.NoError(t, err, "PastRoundRootsCount")
+	return count
 }
 
 func TestPastRuntimeRoots(t *testing.T) {
@@ -206,7 +258,7 @@ func TestPastRuntimeRoots(t *testing.T) {
 	roots, err := st.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(1, len(roots))
-	require.EqualValues(len(roots), st.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, st, runtime.ID))
 	require.EqualValues(blk.Header.StateRoot, roots[0].StateRoot)
 	require.EqualValues(blk.Header.IORoot, roots[0].IORoot)
 
@@ -238,7 +290,7 @@ func TestPastRuntimeRoots(t *testing.T) {
 	roots, err = st.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(2, len(roots))
-	require.EqualValues(len(roots), st.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, st, runtime.ID))
 	require.EqualValues(blk.Header.StateRoot, roots[0].StateRoot)
 	require.EqualValues(blk.Header.IORoot, roots[0].IORoot)
 	require.EqualValues(blk1.Header.StateRoot, roots[1].StateRoot)
@@ -268,7 +320,7 @@ func TestPastRuntimeRoots(t *testing.T) {
 	roots, err = st.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(2, len(roots))
-	require.EqualValues(len(roots), st.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, st, runtime.ID))
 	require.EqualValues(blk1.Header.StateRoot, roots[1].StateRoot)
 	require.EqualValues(blk1.Header.IORoot, roots[1].IORoot)
 	require.EqualValues(blk2.Header.StateRoot, roots[2].StateRoot)
@@ -281,7 +333,7 @@ func TestPastRuntimeRoots(t *testing.T) {
 	roots, err = st.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(1, len(roots))
-	require.EqualValues(len(roots), st.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, st, runtime.ID))
 	require.EqualValues(blk2.Header.StateRoot, roots[2].StateRoot)
 	require.EqualValues(blk2.Header.IORoot, roots[2].IORoot)
 
@@ -292,7 +344,7 @@ func TestPastRuntimeRoots(t *testing.T) {
 	roots, err = st.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(1, len(roots))
-	require.EqualValues(len(roots), st.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, st, runtime.ID))
 	require.EqualValues(blk2.Header.StateRoot, roots[2].StateRoot)
 	require.EqualValues(blk2.Header.IORoot, roots[2].IORoot)
 
@@ -303,5 +355,5 @@ func TestPastRuntimeRoots(t *testing.T) {
 	roots, err = st.PastRoundRoots(ctx, runtime.ID)
 	require.NoError(err, "PastRoundRoots")
 	require.EqualValues(0, len(roots))
-	require.EqualValues(len(roots), st.PastRoundRootsCount(ctx, runtime.ID))
+	require.EqualValues(len(roots), pastRoundRootsCount(ctx, t, st, runtime.ID))
 }

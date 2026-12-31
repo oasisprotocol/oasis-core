@@ -166,3 +166,13 @@ func (t *tree) Close() {
 	t.cache.close()
 	t.pendingWriteLog = nil
 }
+
+// markInternalDirty records the old version once and prevents eviction of a modified node.
+func (t *tree) markInternalDirty(ptr *node.Pointer, n *node.InternalNode) {
+	if n.Clean {
+		t.pendingRemovedNodes = append(t.pendingRemovedNodes, ptr.ExtractUnchecked())
+	}
+	n.Clean = false
+	ptr.SetDirty()
+	t.cache.rollbackNode(ptr)
+}

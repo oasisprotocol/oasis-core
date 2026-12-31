@@ -3,8 +3,7 @@ use anyhow::Result;
 use crate::storage::mkvs::{
     cache::Cache,
     tree::{
-        Depth, Key, KeyTrait, NodeBox, NodeKind, NodePointer, NodePtrRef, NodeRef, Tree, TreeError,
-        Value,
+        Depth, Key, KeyTrait, NodeBox, NodeKind, NodePointer, NodePtrRef, Tree, TreeError, Value,
     },
 };
 
@@ -24,6 +23,14 @@ impl From<anyhow::Error> for RemoveError {
             error,
         }
     }
+}
+
+/// Returns true iff the pointer refers to an existing node, without fetching it.
+///
+/// This must be consistent with `deref_node_ptr`, which returns no node for all other pointers.
+fn has_node(ptr: &NodePtrRef) -> bool {
+    let ptr = ptr.borrow();
+    ptr.node.is_some() || (ptr.clean && !ptr.is_null())
 }
 
 impl Tree {
@@ -77,138 +84,97 @@ impl Tree {
             NodeKind::Internal => {
                 // Remove from internal node and recursively collapse the path, if needed.
                 let node_ref = node_ref.unwrap();
-                let (changed, old_val): (bool, Option<Value>);
-                let (remaining_leaf, remaining_left, remaining_right): (
-                    Option<NodeRef>,
-                    Option<NodeRef>,
-                    Option<NodeRef>,
-                );
-                if let NodeBox::Internal(ref mut n) = *node_ref.borrow_mut() {
-                    // Remove from internal node and recursively collapse the branch, if
-                    // needed.
-                    let bit_length = bit_depth + n.label_bit_length;
-
-                    if key.bit_length() < bit_length {
-                        // Lookup key is too short for the current n.Label, so it doesn't exist.
-                        return Ok((ptr, false, None));
-                    }
-
-                    let (new_child, c, o) = if key.bit_length() == bit_length {
-                        self._remove(n.leaf_node.clone(), bit_depth, key)?
-                    } else if key.get_bit(bit_length) {
-                        self._remove(n.right.clone(), bit_length, key)?
-                    } else {
-                        self._remove(n.left.clone(), bit_length, key)?
-                    };
-
-                    changed = c;
-                    old_val = o;
-
-                    if key.bit_length() == bit_length {
-                        n.leaf_node = new_child;
-                    } else if key.get_bit(bit_length) {
-                        n.right = new_child;
-                    } else {
-                        n.left = new_child;
-                    }
-
-                    // Fetch and check the remaining children.
-                    // NOTE: The leaf node is always included with the internal node.
-                    let leaf_ptr = n.leaf_node.borrow();
-                    if !leaf_ptr.is_null() && leaf_ptr.node.is_none() {
-                        // Never treat an existing leaf as removed.
-                        return Err(RemoveError {
-                            changed,
-                            error: TreeError::LeafNodeMissing.into(),
-                        });
-                    }
-                    remaining_leaf = leaf_ptr.node.clone();
-                    drop(leaf_ptr);
-                    remaining_left = self
-                        .cache
-                        .borrow_mut()
-                        .deref_node_ptr(n.left.clone(), Some(FetcherSyncGet::new(key, true)))
-                        .map_err(|error| RemoveError { changed, error })?;
-                    remaining_right = self
-                        .cache
-                        .borrow_mut()
-                        .deref_node_ptr(n.right.clone(), Some(FetcherSyncGet::new(key, true)))
-                        .map_err(|error| RemoveError { changed, error })?;
-                } else {
+                let mut parent = node_ref.borrow_mut();
+                let NodeBox::Internal(ref mut n) = *parent else {
                     unreachable!("node kind is Internal");
-                }
-
-                // If exactly one child including LeafNode remains, collapse it.
-                match remaining_leaf {
-                    Some(_) => {
-                        if remaining_left.is_none() && remaining_right.is_none() {
-                            let nd_leaf = noderef_as!(node_ref, Internal).leaf_node.clone();
-                            noderef_as_mut!(node_ref, Internal).leaf_node = NodePointer::null_ptr();
-                            self.cache.borrow_mut().remove_node(ptr);
-                            return Ok((nd_leaf, true, old_val));
-                        }
-                    }
-                    None => {
-                        let mut nd_child: Option<NodeRef> = None;
-                        let mut node_ptr: NodePtrRef = NodePointer::null_ptr();
-                        let mut both_children = true;
-                        match remaining_left {
-                            Some(_) => {
-                                if remaining_right.is_none() {
-                                    node_ptr = noderef_as!(node_ref, Internal).left.clone();
-                                    noderef_as_mut!(node_ref, Internal).left =
-                                        NodePointer::null_ptr();
-                                    nd_child = remaining_left;
-                                    both_children = false;
-                                }
-                            }
-                            None => {
-                                if remaining_right.is_some() {
-                                    node_ptr = noderef_as!(node_ref, Internal).right.clone();
-                                    noderef_as_mut!(node_ref, Internal).right =
-                                        NodePointer::null_ptr();
-                                    nd_child = remaining_right;
-                                    both_children = false;
-                                }
-                            }
-                        }
-
-                        if !both_children {
-                            // If child is an internal node, also fix the label.
-                            if let Some(nd_child) = nd_child {
-                                if let NodeKind::Internal = classify_noderef!(nd_child) {
-                                    if let NodeBox::Internal(ref mut inode) = *nd_child.borrow_mut()
-                                    {
-                                        inode.label = noderef_as!(node_ref, Internal).label.merge(
-                                            noderef_as!(node_ref, Internal).label_bit_length,
-                                            &inode.label,
-                                            inode.label_bit_length,
-                                        );
-                                        inode.label_bit_length +=
-                                            noderef_as!(node_ref, Internal).label_bit_length;
-                                        inode.clean = false;
-                                        node_ptr.borrow_mut().clean = false;
-                                    }
-                                }
-                            }
-
-                            self.cache.borrow_mut().remove_node(ptr);
-                            return Ok((node_ptr, true, old_val));
-                        }
-                    }
                 };
 
-                // Two or more children including leaf_node remain, just mark dirty bit.
-                if changed {
-                    noderef_as_mut!(node_ref, Internal).clean = false;
+                let bit_length = bit_depth + n.label_bit_length;
+                if key.bit_length() < bit_length {
+                    return Ok((ptr, false, None));
+                }
+                // Modified labels may no longer follow the path on the remote tree.
+                if !n.clean
+                    && !key.has_prefix_at(key.bit_length(), bit_depth, &n.label, n.label_bit_length)
+                {
+                    return Ok((ptr, false, None));
+                }
+
+                let (child, depth) = if key.bit_length() == bit_length {
+                    (&mut n.leaf_node, bit_depth)
+                } else if key.get_bit(bit_length) {
+                    (&mut n.right, bit_length)
+                } else {
+                    (&mut n.left, bit_length)
+                };
+                let (new_child, changed, old_val) = self._remove(child.clone(), depth, key)?;
+                let child_emptied = !has_node(&new_child);
+                *child = new_child;
+
+                // An embedded leaf must always be present with its internal node.
+                let leaf = n.leaf_node.borrow();
+                if !leaf.is_null() && leaf.node.is_none() {
+                    return Err(RemoveError {
+                        changed,
+                        error: TreeError::LeafNodeMissing.into(),
+                    });
+                }
+                drop(leaf);
+                if !changed {
+                    return Ok((ptr, false, old_val));
+                }
+
+                let count = [&n.leaf_node, &n.left, &n.right]
+                    .iter()
+                    .filter(|ptr| has_node(ptr))
+                    .count();
+                if !child_emptied || count != 1 {
+                    n.clean = false;
                     ptr.borrow_mut().clean = false;
-                    // No longer eligible for eviction as it is dirty.
                     self.cache
                         .borrow_mut()
                         .rollback_node(ptr.clone(), NodeKind::Internal);
+                    return Ok((ptr, true, old_val));
                 }
 
-                Ok((ptr, changed, old_val))
+                // Fetch only the surviving child. Leave it attached until that succeeds.
+                let slot = if has_node(&n.leaf_node) {
+                    &mut n.leaf_node
+                } else if has_node(&n.left) {
+                    &mut n.left
+                } else {
+                    &mut n.right
+                };
+                let survivor = self
+                    .cache
+                    .borrow_mut()
+                    .deref_node_ptr(slot.clone(), Some(FetcherSyncGet::new(key, true)))
+                    .map_err(|error| RemoveError { changed, error })?
+                    .ok_or_else(|| RemoveError {
+                        changed,
+                        error: TreeError::MalformedNode.into(),
+                    })?;
+                let child_ptr = std::mem::replace(slot, NodePointer::null_ptr());
+
+                let kind = match *survivor.borrow_mut() {
+                    NodeBox::Internal(ref mut inner) => {
+                        inner.label =
+                            n.label
+                                .merge(n.label_bit_length, &inner.label, inner.label_bit_length);
+                        inner.label_bit_length += n.label_bit_length;
+                        inner.clean = false;
+                        child_ptr.borrow_mut().clean = false;
+                        NodeKind::Internal
+                    }
+                    NodeBox::Leaf(_) => NodeKind::Leaf,
+                };
+                drop(parent);
+
+                // Keep the promoted node resident until the new path is committed.
+                let mut cache = self.cache.borrow_mut();
+                cache.rollback_node(child_ptr.clone(), kind);
+                cache.remove_node(ptr);
+                Ok((child_ptr, true, old_val))
             }
             NodeKind::Leaf => {
                 // Remove from leaf node.

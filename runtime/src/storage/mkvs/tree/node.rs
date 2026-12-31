@@ -395,6 +395,12 @@ pub trait KeyTrait {
     fn append_bit(&self, key_len: Depth, bit: bool) -> Key;
     /// Computes length of common prefix of k and k2 with given bit lengths.
     fn common_prefix_len(&self, key_len: Depth, k2: &Key, k2_len: Depth) -> Depth;
+    /// Checks whether the bits of the key of given length starting at the given offset begin with
+    /// the prefix of given length.
+    ///
+    /// Unlike splitting the key and computing the common prefix length, this does not allocate.
+    fn has_prefix_at(&self, key_len: Depth, offset: Depth, prefix: &Key, prefix_len: Depth)
+        -> bool;
 }
 
 impl KeyTrait for Key {
@@ -510,6 +516,41 @@ impl KeyTrait for Key {
             bit_length = k2_bit_len;
         };
         bit_length
+    }
+
+    fn has_prefix_at(
+        &self,
+        key_len: Depth,
+        offset: Depth,
+        prefix: &Key,
+        prefix_len: Depth,
+    ) -> bool {
+        let (key_len, offset, prefix_len) =
+            (key_len as usize, offset as usize, prefix_len as usize);
+        if key_len < offset || key_len - offset < prefix_len {
+            return false;
+        }
+
+        // Compare the prefix with the key bits starting at the offset, one prefix byte at a time.
+        let (key, shift) = (&self[offset / 8..], offset % 8);
+        for (i, prefix_byte) in prefix[..prefix_len.div_ceil(8)].iter().enumerate() {
+            let mut b = key[i] << shift;
+            if shift != 0 {
+                if let Some(next) = key.get(i + 1) {
+                    b |= next >> (8 - shift);
+                }
+            }
+            let mut diff = b ^ prefix_byte;
+            let remaining = prefix_len - 8 * i;
+            if remaining < 8 {
+                // Ignore the bits after the end of the prefix.
+                diff &= 0xff << (8 - remaining);
+            }
+            if diff != 0 {
+                return false;
+            }
+        }
+        true
     }
 }
 
