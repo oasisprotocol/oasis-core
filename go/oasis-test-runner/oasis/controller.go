@@ -9,8 +9,10 @@ import (
 
 	beacon "github.com/oasisprotocol/oasis-core/go/beacon/api"
 	"github.com/oasisprotocol/oasis-core/go/common"
+	"github.com/oasisprotocol/oasis-core/go/common/crypto/signature"
 	cmnGrpc "github.com/oasisprotocol/oasis-core/go/common/grpc"
 	consensus "github.com/oasisprotocol/oasis-core/go/consensus/api"
+	beaconState "github.com/oasisprotocol/oasis-core/go/consensus/cometbft/apps/beacon/state"
 	control "github.com/oasisprotocol/oasis-core/go/control/api"
 	governance "github.com/oasisprotocol/oasis-core/go/governance/api"
 	keymanager "github.com/oasisprotocol/oasis-core/go/keymanager/api"
@@ -19,6 +21,7 @@ import (
 	runtime "github.com/oasisprotocol/oasis-core/go/runtime/client/api"
 	staking "github.com/oasisprotocol/oasis-core/go/staking/api"
 	storage "github.com/oasisprotocol/oasis-core/go/storage/api"
+	"github.com/oasisprotocol/oasis-core/go/storage/mkvs"
 	vault "github.com/oasisprotocol/oasis-core/go/vault/api"
 	workerStorage "github.com/oasisprotocol/oasis-core/go/worker/storage/api"
 )
@@ -71,6 +74,49 @@ func (c *Controller) WaitHeight(ctx context.Context, height int64) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// WaitVRFProofs waits for the specified nodes' proofs to be committed in the given epoch.
+func (c *Controller) WaitVRFProofs(ctx context.Context, epoch beacon.EpochTime, nodeIDs []signature.PublicKey) error {
+	blkCh, sub, err := c.Consensus.WatchBlocks(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to watch consensus blocks: %w", err)
+	}
+	defer sub.Close()
+
+	missing := nodeIDs
+	for len(missing) > 0 {
+		select {
+		case blk, ok := <-blkCh:
+			if !ok {
+				return fmt.Errorf("consensus block channel closed")
+			}
+			// The beacon gRPC client doesn't expose GetVRFState. Read the committed state
+			// so that proofs submitted before we started watching are also included.
+			tree := mkvs.NewWithRoot(c.Consensus.State(), nil, blk.StateRoot)
+			state, err := beaconState.NewImmutableState(tree).VRFState(ctx)
+			tree.Close()
+			if err != nil {
+				return fmt.Errorf("failed to query VRF state at height %d: %w", blk.StateRoot.Version, err)
+			}
+			if state == nil || state.Epoch < epoch {
+				continue
+			}
+			if state.Epoch > epoch {
+				return fmt.Errorf("epoch advanced to %d while waiting for VRF proofs for epoch %d", state.Epoch, epoch)
+			}
+
+			missing = nil
+			for _, id := range nodeIDs {
+				if state.Pi[id] == nil {
+					missing = append(missing, id)
+				}
+			}
+		case <-ctx.Done():
+			return fmt.Errorf("missing VRF proofs for epoch %d from %v: %w", epoch, missing, ctx.Err())
+		}
+	}
+	return nil
 }
 
 // WaitRound waits until the controller observes at least specified runtime round.

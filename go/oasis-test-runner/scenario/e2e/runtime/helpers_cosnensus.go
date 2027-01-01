@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"time"
 
 	beacon "github.com/oasisprotocol/oasis-core/go/beacon/api"
+	"github.com/oasisprotocol/oasis-core/go/common/crypto/signature"
 	"github.com/oasisprotocol/oasis-core/go/oasis-test-runner/oasis"
 )
 
@@ -68,6 +70,7 @@ func (sc *Scenario) initialEpochTransitionsWith(ctx context.Context, fixture *oa
 	sc.Logger.Info("waiting for compute workers to initialize",
 		"num_compute_workers", len(sc.Net.ComputeWorkers()),
 	)
+	var workerIDs []signature.PublicKey
 	for i, n := range sc.Net.ComputeWorkers() {
 		if fixture.ComputeWorkers[i].NoAutoStart {
 			// Skip nodes that don't auto start.
@@ -76,10 +79,13 @@ func (sc *Scenario) initialEpochTransitionsWith(ctx context.Context, fixture *oa
 		if err := n.WaitReady(ctx); err != nil {
 			return 0, fmt.Errorf("failed to wait for a compute worker: %w", err)
 		}
+		workerIDs = append(workerIDs, n.NodeID)
 	}
 
-	// Byzantine nodes can only registered. If defined, since we cannot control them directly, wait
-	// for all nodes to become registered.
+	backend := sc.Net.Config().Beacon.Backend
+	useVRF := backend == "" || backend == beacon.BackendVRF
+
+	// Byzantine nodes don't support WaitReady, so wait for all nodes to register.
 	if len(sc.Net.Byzantine()) > 0 {
 		sc.Logger.Info("waiting for (all) nodes to register",
 			"num_nodes", sc.Net.NumRegisterNodes(),
@@ -87,14 +93,24 @@ func (sc *Scenario) initialEpochTransitionsWith(ctx context.Context, fixture *oa
 		if err := sc.Net.Controller().WaitNodesRegistered(ctx, sc.Net.NumRegisterNodes()); err != nil {
 			return 0, fmt.Errorf("failed to wait for nodes: %w", err)
 		}
+
+		// Slow runtime startup can exhaust the mock beacon's interval before workers submit
+		// their proofs. Only the force-elected Byzantine node can be elected without one.
+		if useVRF && len(workerIDs) > 0 {
+			sc.Logger.Info("waiting for compute worker VRF proofs", "epoch", baseEpoch+1)
+			proofCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			defer cancel()
+			if err := sc.Net.Controller().WaitVRFProofs(proofCtx, baseEpoch+1, workerIDs); err != nil {
+				return 0, fmt.Errorf("failed to wait for compute worker VRF proofs: %w", err)
+			}
+		}
 	}
 
 	// Then perform epoch transition(s) to elect the committees.
 	if err := advanceEpoch(); err != nil { // Epoch 2
 		return 0, err
 	}
-	switch sc.Net.Config().Beacon.Backend {
-	case "", beacon.BackendVRF:
+	if useVRF {
 		// The byzantine node gets jammed into a committee first thing, which
 		// breaks everything because our test case failure detection log watcher
 		// can't cope with expected failures.  So once we elect, if the byzantine
